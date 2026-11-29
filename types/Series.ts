@@ -12,6 +12,7 @@ export interface ISeries {
   title: string;
   description: string;
   joinedBy: Types.ObjectId[];
+  joinedCount?: number;
   chapters: ISeriesContent[];
   for: SubscriptionPlan;
   cover: string;

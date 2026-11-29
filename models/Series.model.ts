@@ -13,6 +13,7 @@ const SeriesSchema = new Schema<ISeries>(
     title: { type: String, required: true },
     description: { type: String, required: true },
     joinedBy: [{ type: Schema.Types.ObjectId, ref: "User" }],
+    joinedCount: { type: Number, default: 0, min: 0 },
     chapters: [
       {
         content: {

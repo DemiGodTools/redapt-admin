@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Types } from "mongoose";
 import { Series } from "@/models/Series.model";
 import connectMongo from "@/lib/connectMongo";
 import { ISeriesContent } from "@/types/Series";
@@ -16,25 +17,43 @@ export async function GET(
     const { id } = await params;
 
     // Every chapter's full document used to be populated here, including
-    // lyrics/transcript/TOC/questions. The overview and next-chapter queue only
-    // need card fields, so keep the payload small and the query fast.
-    const series = await Series.findById(id)
-      .populate({ path: "category", select: "name", strictPopulate: false })
-      .populate({
-        path: "chapters.content",
-        select: "title cover type for author media total questions series comments commentsCount qnaComments qnaCommentsCount",
-        strictPopulate: false,
-      })
-      .populate({
-        path: "recommendationBookId",
-        select: "title cover type for author media total category series comments commentsCount qnaComments qnaCommentsCount",
-        strictPopulate: false,
-      })
-      .populate({
-        path: "joinedBy",
-        select: "_id name userId image",
-      })
-      .lean();
+    // lyrics/transcript/TOC/questions. Keep payload bounded: slice recent 30
+    // joinedBy members for avatar/preview while computing exact joinedCount in DB.
+    const [series, countAgg]: [any, any[]] = await Promise.all([
+      Series.findById(id)
+        .select({ joinedBy: { $slice: -30 } })
+        .populate({ path: "category", select: "name", strictPopulate: false })
+        .populate({
+          path: "chapters.content",
+          select: "title cover type for author media total questions series comments commentsCount qnaComments qnaCommentsCount",
+          strictPopulate: false,
+        })
+        .populate({
+          path: "recommendationBookId",
+          select: "title cover type for author media total category series comments commentsCount qnaComments qnaCommentsCount",
+          strictPopulate: false,
+        })
+        .populate({
+          path: "joinedBy",
+          select: "_id name userId image imageSm",
+        })
+        .lean(),
+      Types.ObjectId.isValid(id)
+        ? Series.aggregate([
+            { $match: { _id: new Types.ObjectId(id) } },
+            {
+              $project: {
+                joinedCount: {
+                  $max: [
+                    { $ifNull: ["$joinedCount", 0] },
+                    { $size: { $ifNull: ["$joinedBy", []] } },
+                  ],
+                },
+              },
+            },
+          ])
+        : Promise.resolve([]),
+    ]);
 
     if (!series) {
       return NextResponse.json(
@@ -43,8 +62,14 @@ export async function GET(
       );
     }
 
+    const exactJoinedCount = Number(countAgg?.[0]?.joinedCount) || 0;
+    series.joinedCount = Math.max(
+      exactJoinedCount,
+      Array.isArray(series.joinedBy) ? series.joinedBy.length : 0
+    );
+
     if (Array.isArray(series.joinedBy)) {
-      series.joinedBy = series.joinedBy.filter(Boolean);
+      series.joinedBy = series.joinedBy.filter(Boolean).reverse();
     }
 
     // 🔢 ensure items are ordered and chapters have synchronized lyrics

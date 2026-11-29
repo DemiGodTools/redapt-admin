@@ -56,13 +56,8 @@ export async function GET(
     }
 
     if (!targetUser) {
-      const escapedId = cleanId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       targetUser = await User.findOne({
-        $or: [
-          { userId: cleanId },
-          { userId: cleanId.toLowerCase() },
-          { userId: { $regex: new RegExp(`^${escapedId}$`, "i") } },
-        ],
+        userId: cleanId.toLowerCase(),
       })
         .select(userFields)
         .lean();

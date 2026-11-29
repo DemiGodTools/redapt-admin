@@ -36,10 +36,16 @@ export async function POST(req: Request) {
     }
 
     if (user.joinedSeries) {
-      await Series.updateOne(
-        { _id: user.joinedSeries },
+      const pullRes = await Series.updateOne(
+        { _id: user.joinedSeries, joinedBy: user._id },
         { $pull: { joinedBy: user._id } }
       );
+      if (pullRes.modifiedCount > 0) {
+        await Series.updateOne(
+          { _id: user.joinedSeries, joinedCount: { $gt: 0 } },
+          { $inc: { joinedCount: -1 } }
+        );
+      }
     }
 
     user.joinedSeries = null;

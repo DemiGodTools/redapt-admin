@@ -50,16 +50,29 @@ export async function POST(req: Request) {
 
     // If user was enrolled in another series, remove them from that series
     if (user.joinedSeries && user.joinedSeries.toString() !== seriesId.toString()) {
-      await Series.updateOne(
-        { _id: user.joinedSeries },
+      const pullRes = await Series.updateOne(
+        { _id: user.joinedSeries, joinedBy: user._id },
         { $pull: { joinedBy: user._id } }
       );
+      if (pullRes.modifiedCount > 0) {
+        await Series.updateOne(
+          { _id: user.joinedSeries, joinedCount: { $gt: 0 } },
+          { $inc: { joinedCount: -1 } }
+        );
+      }
     }
 
-    await Series.updateOne(
-      { _id: seriesId },
-      { $addToSet: { joinedBy: user._id } }
+    const addRes = await Series.updateOne(
+      { _id: seriesId, joinedBy: { $ne: user._id } },
+      { $addToSet: { joinedBy: user._id }, $inc: { joinedCount: 1 } }
     );
+    if (addRes.matchedCount === 0) {
+      // Ensure joinedBy contains user._id even if already present
+      await Series.updateOne(
+        { _id: seriesId },
+        { $addToSet: { joinedBy: user._id } }
+      );
+    }
 
     user.joinedSeries = seriesId;
     await user.save();

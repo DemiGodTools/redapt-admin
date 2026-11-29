@@ -43,17 +43,12 @@ export async function POST(req: Request) {
 
     const chapterId = new Types.ObjectId(body.chapterId);
 
-    if (!Array.isArray(user.likes)) {
-      user.likes = [];
-    }
-
-    const alreadyLiked = user.likes.some(
-      (id: any) => id?.toString() === chapterId.toString()
-    );
-
-    // Prefer explicit desiredLiked from idempotent clients; fall back to toggle for legacy builds.
+    // Prefer explicit desiredLiked from idempotent clients; fall back to DB check for legacy builds
+    // (userProjection in verifyUserEntitlement omits likes array to keep auth fast).
     const targetLiked =
-      typeof body?.desiredLiked === "boolean" ? body.desiredLiked : !alreadyLiked;
+      typeof body?.desiredLiked === "boolean"
+        ? body.desiredLiked
+        : !(await User.exists({ _id: user._id, likes: chapterId }));
 
     let updatedLikesCount = 0;
 
@@ -69,17 +64,17 @@ export async function POST(req: Request) {
         updatedDoc = await Chapter.findOneAndUpdate(
           { _id: chapterId, likes: { $gt: 0 } },
           { $inc: { likes: -1 } },
-          { new: true }
-        );
+          { new: true, projection: { likes: 1 } }
+        ).lean();
         if (!updatedDoc) {
           updatedDoc = await Chapter.findByIdAndUpdate(
             chapterId,
             { $set: { likes: 0 } },
-            { new: true }
-          );
+            { new: true, projection: { likes: 1 } }
+          ).lean();
         }
       } else {
-        updatedDoc = await Chapter.findById(chapterId);
+        updatedDoc = await Chapter.findById(chapterId).select("likes").lean();
       }
 
       updatedLikesCount = Math.max(0, Number(updatedDoc?.likes) || 0);
@@ -102,9 +97,9 @@ export async function POST(req: Request) {
           ? await Chapter.findByIdAndUpdate(
               chapterId,
               { $inc: { likes: 1 } },
-              { new: true }
-            )
-          : await Chapter.findById(chapterId);
+              { new: true, projection: { likes: 1 } }
+            ).lean()
+          : await Chapter.findById(chapterId).select("likes").lean();
 
       updatedLikesCount = Math.max(0, Number(updatedDoc?.likes) || 1);
 

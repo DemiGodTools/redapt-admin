@@ -42,7 +42,7 @@ const UserSchema = new Schema<IUser>(
     // Multi-resolution avatar variants (128 / 256). `image` is the 512px one.
     imageSm: String,
     imageMd: String,
-    joinedSeries: { type: Schema.Types.ObjectId, ref: "Series" },
+    joinedSeries: { type: Schema.Types.ObjectId, ref: "Series", index: true },
     profileLevel: { type: Number, default: 1 },
     questionsAttempted: [
       {
