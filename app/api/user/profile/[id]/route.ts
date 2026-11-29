@@ -49,9 +49,9 @@ export async function GET(
 
     // Fast indexed seeks: single flat select on User with zero heavy nested population
     const userFields =
-      "_id name userId email image imageMd imageSm bio profession visibility streakData joinedSeries questionsAttempted streak recentReads profileLevel";
+      "_id name userId image imageMd imageSm bio profession visibility streakData joinedSeries questionsAttempted streak recentReads profileLevel";
 
-    if (Types.ObjectId.isValid(cleanId)) {
+    if (/^[a-f\d]{24}$/i.test(cleanId) && Types.ObjectId.isValid(cleanId)) {
       targetUser = await User.findById(cleanId).select(userFields).lean();
     }
 
@@ -62,7 +62,6 @@ export async function GET(
           { userId: cleanId },
           { userId: cleanId.toLowerCase() },
           { userId: { $regex: new RegExp(`^${escapedId}$`, "i") } },
-          { email: cleanId.toLowerCase() },
         ],
       })
         .select(userFields)
@@ -103,18 +102,18 @@ export async function GET(
       "";
     const resolvedAvatar = resolveImageUrl(rawAvatar);
 
-    // Public Profile object
+    // Public Profile object (redact private fields when visibility === "Private")
     const publicProfile: any = {
       _id: targetUser._id.toString(),
       name: targetUser.name || "Readapt Reader",
       userId: cleanUserHandle,
       image: resolvedAvatar,
-      bio: targetUser.bio || "",
-      profession: targetUser.profession || "",
+      bio: isPrivate ? "" : targetUser.bio || "",
+      profession: isPrivate ? "" : targetUser.profession || "",
       visibility: targetUser.visibility || "Public",
       isPrivate,
-      streak: currentStreak,
-      isCompletedToday,
+      streak: isPrivate ? 0 : currentStreak,
+      isCompletedToday: isPrivate ? false : isCompletedToday,
     };
 
     // Fast single indexed query for joinedSeries if user is public and series ID is valid
@@ -178,8 +177,7 @@ export async function GET(
       publicProfile.joinedSeries = null;
     }
 
-    // ⚡ Instagram-grade performance: Edge caching header (s-maxage=60, stale-while-revalidate=300)
-    // 2,000+ simultaneous requests for the same profile are served from CDN edge in <15ms
+    // Never cache dynamic/privacy-sensitive profile responses on shared CDN edges
     return NextResponse.json(
       {
         success: true,
@@ -187,7 +185,7 @@ export async function GET(
       },
       {
         headers: {
-          "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",
+          "Cache-Control": "private, no-store",
         },
       }
     );
