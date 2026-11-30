@@ -3,6 +3,9 @@ export const MAX_COMMENT_LENGTH = 500;
 export const COMMENT_USER_PROJECTION =
   "name userId image imageMd imageSm profileLevel bio profession visibility streakData";
 
+export const COMMENT_ROW_USER_PROJECTION =
+  "name userId imageSm image profileLevel";
+
 export type SanitizeCommentResult =
   | { ok: true; text: string }
   | { ok: false; message: string };

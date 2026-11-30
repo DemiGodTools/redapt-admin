@@ -11,7 +11,7 @@ const CommentSchema = new Schema<IComment>(
       required: false,
     },
     clientRequestId: { type: String, required: false, trim: true, maxlength: 80 },
-    userEmail: { type: String, index: true },
+    userEmail: { type: String },
     userName: { type: String },
     userHandle: { type: String },
     userImage: { type: String },

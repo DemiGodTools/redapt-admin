@@ -8,6 +8,7 @@ import { checkRateLimit } from "@/lib/userAuth";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 import {
   COMMENT_USER_PROJECTION,
+  COMMENT_ROW_USER_PROJECTION,
   normalizeCommentsList,
   sortCommentsNewestFirst,
   sanitizeCommentText,
@@ -119,7 +120,7 @@ export async function handleGetComments(req: NextRequest) {
       .limit(limit + 1)
       .populate({
         path: "by",
-        select: COMMENT_USER_PROJECTION,
+        select: COMMENT_ROW_USER_PROJECTION,
         strictPopulate: false,
       })
       .lean();
@@ -152,7 +153,7 @@ export async function handleGetComments(req: NextRequest) {
         const legacyDocs = await Comment.find({ _id: { $in: sliceIds } })
           .populate({
             path: "by",
-            select: COMMENT_USER_PROJECTION,
+            select: COMMENT_ROW_USER_PROJECTION,
             strictPopulate: false,
           })
           .lean();
