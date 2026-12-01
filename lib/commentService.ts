@@ -57,10 +57,39 @@ export async function handleGetComments(req: NextRequest) {
     const cursorObjId =
       cursor && Types.ObjectId.isValid(cursor) ? new Types.ObjectId(cursor) : null;
 
-    // 1. Identify target document & lightweight counts/legacy IDs (without full .populate!)
-    let targetDoc: any = await Chapter.findById(targetObjectId)
-      .select("comments qnaComments commentsCount qnaCommentsCount questions")
-      .lean();
+    // 1. For standard chapter comments, run Chapter lookup & indexed Comment query in parallel
+    const baseChapterFilter: any = { targetId: targetObjectId, targetType: "chapter" };
+    if (cursorObjId) {
+      baseChapterFilter._id = { $lt: cursorObjId };
+    }
+
+    let targetDoc: any = null;
+    let prefetchedChapterDocs: any[] | null = null;
+
+    if (!isQna) {
+      const [chDoc, chComments] = await Promise.all([
+        Chapter.findById(targetObjectId)
+          .select("comments qnaComments commentsCount qnaCommentsCount questions")
+          .lean(),
+        Comment.find(baseChapterFilter)
+          .sort({ _id: -1 })
+          .skip(!cursorObjId && (Number(rawPage) || 1) > 1 ? ((Number(rawPage) || 1) - 1) * limit : 0)
+          .limit(limit + 1)
+          .populate({
+            path: "by",
+            select: COMMENT_ROW_USER_PROJECTION,
+            strictPopulate: false,
+          })
+          .lean(),
+      ]);
+      targetDoc = chDoc;
+      prefetchedChapterDocs = chComments;
+    } else {
+      targetDoc = await Chapter.findById(targetObjectId)
+        .select("comments qnaComments commentsCount qnaCommentsCount questions")
+        .lean();
+    }
+
     let targetType: "chapter" | "qna" | "question" = isQna ? "qna" : "chapter";
 
     if (!targetDoc) {
@@ -68,6 +97,7 @@ export async function handleGetComments(req: NextRequest) {
         .select("comments commentsCount")
         .lean();
       targetType = "question";
+      prefetchedChapterDocs = null;
     }
 
     if (!targetDoc) {
@@ -88,42 +118,45 @@ export async function handleGetComments(req: NextRequest) {
     const pageNum = Math.max(1, Number(rawPage) || 1);
     const skip = !cursorObjId && pageNum > 1 ? (pageNum - 1) * limit : 0;
 
-    // 2. Indexed O(limit) cursor query on Comment collection
-    // For QnA on a Chapter, include both chapter-level QnA comments (targetType: "qna")
-    // and question-level comments posted via /question/comment (targetType: "question").
-    const questionObjIds: Types.ObjectId[] =
-      targetType === "qna" && Array.isArray(targetDoc.questions)
-        ? targetDoc.questions
-            .map((q: any) => {
-              const idStr = typeof q === "string" ? q : String(q?._id || q || "");
-              return Types.ObjectId.isValid(idStr) ? new Types.ObjectId(idStr) : null;
-            })
-            .filter((id: Types.ObjectId | null): id is Types.ObjectId => Boolean(id))
-        : [];
+    // 2. Indexed O(limit) cursor query on Comment collection (reuse prefetched result for chapter)
+    let docs: any[];
+    if (prefetchedChapterDocs !== null) {
+      docs = prefetchedChapterDocs;
+    } else {
+      const questionObjIds: Types.ObjectId[] =
+        targetType === "qna" && Array.isArray(targetDoc.questions)
+          ? targetDoc.questions
+              .map((q: any) => {
+                const idStr = typeof q === "string" ? q : String(q?._id || q || "");
+                return Types.ObjectId.isValid(idStr) ? new Types.ObjectId(idStr) : null;
+              })
+              .filter((id: Types.ObjectId | null): id is Types.ObjectId => Boolean(id))
+          : [];
 
-    const indexedFilter: any =
-      questionObjIds.length > 0
-        ? {
-            $or: [
-              { targetId: targetObjectId, targetType: "qna" },
-              { targetId: { $in: questionObjIds }, targetType: "question" },
-            ],
-          }
-        : { targetId: targetObjectId, targetType };
-    if (cursorObjId) {
-      indexedFilter._id = { $lt: cursorObjId };
+      const indexedFilter: any =
+        questionObjIds.length > 0
+          ? {
+              $or: [
+                { targetId: targetObjectId, targetType: "qna" },
+                { targetId: { $in: questionObjIds }, targetType: "question" },
+              ],
+            }
+          : { targetId: targetObjectId, targetType };
+      if (cursorObjId) {
+        indexedFilter._id = { $lt: cursorObjId };
+      }
+
+      docs = await Comment.find(indexedFilter)
+        .sort({ _id: -1 })
+        .skip(skip)
+        .limit(limit + 1)
+        .populate({
+          path: "by",
+          select: COMMENT_ROW_USER_PROJECTION,
+          strictPopulate: false,
+        })
+        .lean();
     }
-
-    let docs: any[] = await Comment.find(indexedFilter)
-      .sort({ _id: -1 })
-      .skip(skip)
-      .limit(limit + 1)
-      .populate({
-        path: "by",
-        select: COMMENT_ROW_USER_PROJECTION,
-        strictPopulate: false,
-      })
-      .lean();
 
     const hasMoreIndexed = docs.length > limit;
     if (hasMoreIndexed) {
@@ -416,7 +449,7 @@ export async function handleDeleteComment(req: NextRequest) {
     }
 
     const comment: any = await Comment.findById(commentId)
-      .select("_id by userEmail targetId targetType")
+      .select("_id by userEmail userHandle targetId targetType")
       .lean();
     if (!comment) {
       return NextResponse.json({
@@ -425,11 +458,14 @@ export async function handleDeleteComment(req: NextRequest) {
       });
     }
 
+    const myHandle = String((user as any).userId || "").replace(/^@/, "").trim().toLowerCase();
+    const commentHandle = String(comment.userHandle || "").replace(/^@/, "").trim().toLowerCase();
     const isOwner =
       (comment.by && comment.by.toString() === user._id.toString()) ||
       (comment.userEmail &&
         user.email &&
-        comment.userEmail.toLowerCase() === user.email.toLowerCase());
+        comment.userEmail.toLowerCase() === user.email.toLowerCase()) ||
+      (Boolean(myHandle) && Boolean(commentHandle) && myHandle === commentHandle);
 
     if (!isOwner) {
       return NextResponse.json(
