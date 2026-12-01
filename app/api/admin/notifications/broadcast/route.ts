@@ -41,8 +41,10 @@ export async function POST(req: NextRequest) {
 
     // Prepare FCM Topic Message payload
     const messaging = getFirebaseMessaging();
+    const notificationId = `notif_${Date.now()}`;
 
     const fcmDataPayload: Record<string, string> = {
+      notificationId,
       targetScreen: cleanScreen,
       title: displayTitle,
       body: cleanBody,
@@ -55,6 +57,7 @@ export async function POST(req: NextRequest) {
 
     const fcmAndroidNotification: any = {
       sound: "default",
+      tag: notificationId,
       channelId: countdownTarget ? "countdown_channel" : stickyBool ? "sticky_alerts" : "default",
       ...(stickyBool ? { sticky: true } : {}),
       ...(cleanImage ? { imageUrl: cleanImage } : {}),
@@ -102,18 +105,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Also fan out directly to all registered native FCM device tokens
+    // Fan out directly ONLY to native FCM tokens that are NOT already subscribed to 'all_users' topic
     let fcmDirectSuccessCount = 0;
     try {
       const { PushToken } = await import("@/models/PushToken.model");
       const fcmTokens: string[] = await PushToken.find({
         type: "fcm",
+        subscribedToTopic: { $ne: true },
         token: { $ne: null, $nin: ["", "test_token_123"] },
       }).distinct("token");
 
       if (fcmTokens && fcmTokens.length > 0) {
         // Firebase sendEachForMulticast accepts max 500 tokens per batch
         const batchSize = 500;
+        const staleTokens: string[] = [];
         for (let i = 0; i < fcmTokens.length; i += batchSize) {
           const batch = fcmTokens.slice(i, i + batchSize);
           try {
@@ -131,12 +136,25 @@ export async function POST(req: NextRequest) {
               },
             });
             fcmDirectSuccessCount += multicastRes.successCount;
+            multicastRes.responses.forEach((resp, idx) => {
+              const code = resp.error?.code;
+              if (
+                !resp.success &&
+                (code === "messaging/registration-token-not-registered" ||
+                  code === "messaging/invalid-registration-token")
+              ) {
+                staleTokens.push(batch[idx]);
+              }
+            });
             console.log(
               `[Broadcast] Direct FCM batch sent: ${multicastRes.successCount} succeeded, ${multicastRes.failureCount} failed`
             );
           } catch (batchErr) {
             console.warn("[Broadcast] Error sending direct FCM multicast batch:", batchErr);
           }
+        }
+        if (staleTokens.length > 0) {
+          await PushToken.deleteMany({ token: { $in: staleTokens } }).catch(() => {});
         }
       }
     } catch (fcmDirectErr) {
@@ -156,6 +174,7 @@ export async function POST(req: NextRequest) {
           body: cleanBody,
           channelId: countdownTarget ? "countdown_channel" : stickyBool ? "sticky_alerts" : "default",
           data: {
+            notificationId,
             targetScreen: cleanScreen,
             title: cleanTitle,
             body: cleanBody,
@@ -166,8 +185,8 @@ export async function POST(req: NextRequest) {
           },
         }));
 
-        // Send to Expo Push API
-        fetch("https://exp.host/--/api/v2/push/send", {
+        // Await Expo Push API so serverless function does not terminate mid-flight
+        await fetch("https://exp.host/--/api/v2/push/send", {
           method: "POST",
           headers: {
             "Accept": "application/json",
