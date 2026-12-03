@@ -43,7 +43,7 @@ async function getSharedFeedCatalog() {
     series,
     thought,
     customBanners,
-    expiresAt: now + 120_000, // 2 minutes
+    expiresAt: now + 15_000, // 15 seconds
   };
   return sharedFeedCache;
 }
@@ -312,9 +312,7 @@ export async function GET(req: NextRequest) {
         thought: thought || null,
       },
     });
-    response.headers.set("Cache-Control", "public, s-maxage=30, stale-while-revalidate=180");
-    response.headers.set("CDN-Cache-Control", "public, s-maxage=30, stale-while-revalidate=180");
-    response.headers.set("Vercel-CDN-Cache-Control", "public, s-maxage=30, stale-while-revalidate=180");
+    response.headers.set("Cache-Control", "private, no-store, max-age=0");
     return response;
   } catch (err: any) {
     console.error("Feed error:", err);

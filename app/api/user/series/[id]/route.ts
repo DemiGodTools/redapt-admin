@@ -25,12 +25,12 @@ export async function GET(
         .populate({ path: "category", select: "name", strictPopulate: false })
         .populate({
           path: "chapters.content",
-          select: "title cover type for author media total questions series comments commentsCount qnaComments qnaCommentsCount",
+          select: "title cover type for author media total questions series likes comments commentsCount qnaComments qnaCommentsCount",
           strictPopulate: false,
         })
         .populate({
           path: "recommendationBookId",
-          select: "title cover type for author media total category series comments commentsCount qnaComments qnaCommentsCount",
+          select: "title cover type for author media total category series likes comments commentsCount qnaComments qnaCommentsCount",
           strictPopulate: false,
         })
         .populate({

@@ -204,12 +204,25 @@ export async function handleGetComments(req: NextRequest) {
         ? String(normalized[normalized.length - 1]._id)
         : null;
 
+    // Self-heal stale Chapter.commentsCount / qnaCommentsCount if first page has all rows
+    let resolvedTotal = Math.max(total, normalized.length);
+    if (!cursorObjId && pageNum === 1 && !hasMore && legacyIds.length === 0) {
+      resolvedTotal = normalized.length;
+      if (storedCount !== resolvedTotal && targetType !== "question") {
+        const countField = targetType === "qna" ? "qnaCommentsCount" : "commentsCount";
+        Chapter.updateOne(
+          { _id: targetObjectId },
+          { $set: { [countField]: resolvedTotal } }
+        ).catch(() => {});
+      }
+    }
+
     return NextResponse.json(
       {
         success: true,
         data: normalized,
         comments: normalized,
-        total: Math.max(total, normalized.length),
+        total: resolvedTotal,
         page: pageNum,
         nextCursor,
         hasMore,
@@ -280,29 +293,22 @@ export async function handlePostComment(req: Request) {
     const targetType: "chapter" | "qna" | "question" = isQnaTarget ? "qna" : "chapter";
     const countField = isQnaTarget ? "qnaCommentsCount" : "commentsCount";
 
-    // Run Comment.create (with unique clientRequestId index for idempotency) and atomic Chapter $inc in parallel
+    // Create Comment FIRST (with unique clientRequestId index for idempotency) so duplicate retries
+    // never over-increment Chapter.commentsCount.
     let createdDoc: any;
-    let updatedChapter: any;
     try {
-      [createdDoc, updatedChapter] = await Promise.all([
-        Comment.create({
-          _id: commentId,
-          by: user._id,
-          targetId: targetObjectId,
-          targetType,
-          ...(clientRequestId ? { clientRequestId } : {}),
-          userEmail: user.email,
-          userName: user.name || "Reader",
-          userHandle: user.userId || user.name || "user",
-          userImage: user.image || "",
-          text: sanitized.text,
-        }),
-        Chapter.findOneAndUpdate(
-          { _id: targetObjectId },
-          { $inc: { [countField]: 1 } },
-          { projection: { _id: 1 } }
-        ).lean(),
-      ]);
+      createdDoc = await Comment.create({
+        _id: commentId,
+        by: user._id,
+        targetId: targetObjectId,
+        targetType,
+        ...(clientRequestId ? { clientRequestId } : {}),
+        userEmail: user.email,
+        userName: user.name || "Reader",
+        userHandle: user.userId || user.name || "user",
+        userImage: user.image || "",
+        text: sanitized.text,
+      });
     } catch (createErr: any) {
       if (createErr?.code === 11000 && clientRequestId) {
         const existing = await Comment.findOne({ by: user._id, clientRequestId }).lean();
@@ -322,6 +328,12 @@ export async function handlePostComment(req: Request) {
       }
       throw createErr;
     }
+
+    const updatedChapter: any = await Chapter.findOneAndUpdate(
+      { _id: targetObjectId },
+      { $inc: { [countField]: 1 } },
+      { projection: { _id: 1 } }
+    ).lean();
 
     if (!updatedChapter) {
       // Target might be a Question ID (or Chapter owning a Question)
@@ -529,15 +541,15 @@ export async function handleDeleteComment(req: NextRequest) {
     if (!pulledKnownTarget) {
       postDeleteOps.push(
         Chapter.updateMany(
-          { comments: commentObjectId },
+          { comments: commentObjectId, commentsCount: { $gt: 0 } },
           { $pull: { comments: commentObjectId }, $inc: { commentsCount: -1 } }
         ),
         Chapter.updateMany(
-          { qnaComments: commentObjectId },
+          { qnaComments: commentObjectId, qnaCommentsCount: { $gt: 0 } },
           { $pull: { qnaComments: commentObjectId }, $inc: { qnaCommentsCount: -1 } }
         ),
         Question.updateMany(
-          { comments: commentObjectId },
+          { comments: commentObjectId, commentsCount: { $gt: 0 } },
           { $pull: { comments: commentObjectId }, $inc: { commentsCount: -1 } }
         )
       );

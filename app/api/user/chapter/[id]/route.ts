@@ -9,6 +9,7 @@ import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Question } from "@/models/Question.model";
+import { User } from "@/models/User.model";
 import { IS_EARLY_ACCESS_FREE, getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 
 export const dynamic = "force-dynamic";
@@ -144,14 +145,20 @@ export async function GET(
       chapter.questions = [];
     }
 
-    // ⚡ Attach current user's liked status accurately
+    // ⚡ Attach current user's liked status accurately (verifyUserEntitlement omits likes for auth speed)
     let isLiked = false;
-    if (user && Array.isArray(user.likes)) {
+    if (user?._id) {
       const targetStr = String(chapter._id || id);
-      isLiked = user.likes.some((lId: any) => {
-        const str = typeof lId === "string" ? lId : String(lId?._id || lId?.$oid || "");
-        return str === targetStr;
-      });
+      if (Array.isArray(user.likes)) {
+        isLiked = user.likes.some((lId: any) => {
+          const str = typeof lId === "string" ? lId : String(lId?._id || lId?.$oid || "");
+          return str === targetStr;
+        });
+      } else if (Types.ObjectId.isValid(targetStr)) {
+        isLiked = Boolean(
+          await User.exists({ _id: user._id, likes: new Types.ObjectId(targetStr) })
+        );
+      }
     }
     chapter.isLiked = isLiked;
 
