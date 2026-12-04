@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
+import { Comment } from "@/models/Comment.model";
+import { User } from "@/models/User.model";
 import "@/models/Category.model";
 import "@/models/Question.model";
 import { Series } from "@/models/Series.model";
@@ -296,12 +298,28 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, message: "Valid Chapter ID required" }, { status: 400 });
     }
 
+    const chapterObjId = new Types.ObjectId(id);
     await Chapter.findByIdAndDelete(id);
-    // Also clean up from any Series
-    await Series.updateMany(
-      { "chapters.content": new Types.ObjectId(id) },
-      { $pull: { chapters: { content: new Types.ObjectId(id) } } }
-    );
+
+    // DB Hygiene: remove dangling references from Series, Comments, and User likes/recentReads
+    await Promise.allSettled([
+      Series.updateMany(
+        { "chapters.content": chapterObjId },
+        { $pull: { chapters: { content: chapterObjId } } }
+      ),
+      Comment.deleteMany({
+        targetId: chapterObjId,
+        targetType: { $in: ["chapter", "qna"] },
+      }),
+      User.updateMany(
+        { likes: chapterObjId },
+        { $pull: { likes: chapterObjId } }
+      ),
+      User.updateMany(
+        { "recentReads.chapter": chapterObjId },
+        { $pull: { recentReads: { chapter: chapterObjId } } }
+      ),
+    ]);
 
     return NextResponse.json({ success: true, message: "Chapter deleted successfully" });
   } catch (error: any) {

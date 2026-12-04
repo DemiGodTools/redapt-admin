@@ -2,11 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { getFirebaseMessaging } from "@/lib/firebaseAdmin";
 import { NotificationLog } from "@/models/NotificationLog.model";
+import { requireAdminSession } from "@/lib/verifyAdmin";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdminSession(req, true);
+    if (!auth.ok) return auth.response;
+
     await connectMongo();
 
     const body = await req.json();

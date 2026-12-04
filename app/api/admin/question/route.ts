@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Question } from "@/models/Question.model";
+import { Chapter } from "@/models/Chapter.model";
+import { Comment } from "@/models/Comment.model";
 
 // ⚡ Compulsory for Next.js 16 Turbopack
 export const dynamic = "force-dynamic";
@@ -126,14 +129,28 @@ export async function DELETE(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
 
-    if (!id) {
+    if (!id || !Types.ObjectId.isValid(id)) {
       return NextResponse.json(
-        { success: false, message: "Question ID required" },
+        { success: false, message: "Valid Question ID required" },
         { status: 400 }
       );
     }
 
+    const questionObjId = new Types.ObjectId(id);
     await Question.findByIdAndDelete(id);
+
+    // DB Hygiene: detach deleted question from Chapters and remove orphan question comments
+    await Promise.allSettled([
+      Chapter.updateMany(
+        { questions: questionObjId },
+        { $pull: { questions: questionObjId } }
+      ),
+      Comment.deleteMany({
+        targetId: questionObjId,
+        targetType: "question",
+      }),
+    ]);
+
     return NextResponse.json({ success: true, message: "Question deleted" });
   } catch (error: any) {
     return NextResponse.json(

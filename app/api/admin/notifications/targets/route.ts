@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { Series } from "@/models/Series.model";
 import { Chapter } from "@/models/Chapter.model";
+import { requireAdminSession } from "@/lib/verifyAdmin";
 
 export const dynamic = "force-dynamic";
 
@@ -10,8 +11,11 @@ export const dynamic = "force-dynamic";
  * Zero population, zero B2 calls, zero heavy calculations.
  * Fetches in <10ms and cached by browser/client.
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdminSession(req, false);
+    if (!auth.ok) return auth.response;
+
     await connectMongo();
 
     const [seriesList, booksList] = await Promise.all([

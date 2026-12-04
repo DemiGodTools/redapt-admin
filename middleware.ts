@@ -111,12 +111,14 @@ export async function middleware(request: NextRequest) {
         path === "/admin/" ||
         path.startsWith("/admin/users") ||
         path.startsWith("/admin/deletions") ||
+        path.startsWith("/admin/notifications") ||
         path.startsWith("/api/admin/dashboard") ||
         path.startsWith("/api/admin/thought") ||
         path.startsWith("/api/admin/storage") ||
         path.startsWith("/api/admin/activities") ||
         path.startsWith("/api/admin/users") ||
-        path.startsWith("/api/admin/deletions")
+        path.startsWith("/api/admin/deletions") ||
+        path.startsWith("/api/admin/notifications")
       ) {
         moduleName = "dashboard";
         accessLevel = access.dashboard || "restrict";

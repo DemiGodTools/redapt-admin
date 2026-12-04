@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { NotificationLog } from "@/models/NotificationLog.model";
-import { PushToken } from "@/models/PushToken.model";
+import { requireAdminSession } from "@/lib/verifyAdmin";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAdminSession(req, false);
+    if (!auth.ok) return auth.response;
+
     await connectMongo();
 
     // Lightweight fetch of only last 15 logs without heavy countDocuments on PushTokens
