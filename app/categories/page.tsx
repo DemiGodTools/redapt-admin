@@ -356,7 +356,7 @@ export default function CategoriesAdminPage() {
                             flexShrink: 0,
                           }}
                         >
-                          <img
+                          <img loading="lazy" decoding="async"
                             src={cat.image || DEFAULT_IMG}
                             alt={cat.name}
                             onError={(e) => {
@@ -501,7 +501,7 @@ export default function CategoriesAdminPage() {
                                     borderBottom: "1px solid rgba(255,255,255,0.06)",
                                   }}
                                 >
-                                  <img
+                                  <img loading="lazy" decoding="async"
                                     src={sub.image || DEFAULT_IMG}
                                     alt={sub.name}
                                     onError={(e) => {
@@ -731,7 +731,7 @@ export default function CategoriesAdminPage() {
                             backgroundColor: "#0b0f19",
                           }}
                         >
-                          <img
+                          <img loading="lazy" decoding="async"
                             src={image}
                             alt="16:9 Cover Preview"
                             onError={(e) => {

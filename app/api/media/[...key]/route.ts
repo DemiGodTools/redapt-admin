@@ -99,7 +99,6 @@ export async function GET(
           const contentType =
             b2Res.headers.get("content-type") || guessMimeType(key);
           const contentLength = upstreamLength || 180000;
-          recordBandwidthEgress(key, contentLength).catch(() => {});
 
           return new Response(b2Res.body, {
             status: 200,

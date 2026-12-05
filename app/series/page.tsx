@@ -532,7 +532,7 @@ export default function SeriesAdminPage() {
 
                     {/* ⚡ PERFECT 16:9 ABSOLUTE LOCK HACK FOR IMAGES */}
                     <div style={{ width: "100%", paddingTop: "56.25%", position: "relative", backgroundColor: "#161d2d", flexShrink: 0 }}>
-                      <img src={s.cover} alt={s.title} onError={(e) => { (e.currentTarget as HTMLImageElement).src = "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=600"; }} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+                      <img loading="lazy" decoding="async" src={s.cover} alt={s.title} onError={(e) => { (e.currentTarget as HTMLImageElement).src = "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=600"; }} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", objectFit: "cover" }} />
                       <div style={{ position: "absolute", bottom: "8px", left: "8px", display: "flex", gap: "6px" }}>
                         <span style={{ fontSize: "10px", fontWeight: 700, textTransform: "uppercase", padding: "3px 8px", borderRadius: "6px", backgroundColor: isFramework ? "rgba(245, 158, 11, 0.85)" : "rgba(168, 85, 247, 0.85)", color: "#fff", backdropFilter: "blur(4px)" }}>
                           {isFramework ? "FRAMEWORK" : "SERIES"}
@@ -645,7 +645,7 @@ export default function SeriesAdminPage() {
                         }}
                       >
                         <div style={{ fontSize: "14px", fontWeight: 700, color: "#6b7280", width: "20px", textAlign: "center" }}>{idx + 1}</div>
-                        <img src={ch.cover} alt="" style={{ width: "42px", height: "42px", borderRadius: "6px", objectFit: "cover" }} />
+                        <img loading="lazy" decoding="async" src={ch.cover} alt="" style={{ width: "42px", height: "42px", borderRadius: "6px", objectFit: "cover" }} />
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ fontSize: "14px", fontWeight: 600, color: "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ch.title}</div>
                           <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px" }}>

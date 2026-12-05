@@ -1148,7 +1148,7 @@ export default function NotificationsAdminPage() {
                             backgroundColor: "#14171A",
                           }}
                         >
-                          <img
+                          <img loading="lazy" decoding="async"
                             src={imageUrl}
                             alt="Android BigPicture Preview"
                             style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
@@ -1222,7 +1222,7 @@ export default function NotificationsAdminPage() {
                               backgroundColor: "#14171A",
                             }}
                           >
-                            <img
+                            <img loading="lazy" decoding="async"
                               src={imageUrl}
                               alt="Thumbnail"
                               style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}

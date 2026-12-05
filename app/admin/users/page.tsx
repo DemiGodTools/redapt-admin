@@ -157,7 +157,7 @@ function UserAvatarCell({ image, name, email }: { image: string | null; name: st
   }
 
   return (
-    <img
+    <img loading="lazy" decoding="async"
       src={image}
       alt={name || "User Avatar"}
       referrerPolicy="no-referrer"

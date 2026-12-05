@@ -572,7 +572,7 @@ export default function BannerManagementPage() {
                         backgroundColor: "#0b0f19",
                       }}
                     >
-                      <img
+                      <img loading="lazy" decoding="async"
                         src={b.image || DEFAULT_BANNER_IMG}
                         alt={b.title}
                         onError={(e) => {
@@ -984,7 +984,7 @@ export default function BannerManagementPage() {
                     {image.trim() ? (
                       <div style={{ marginTop: "12px", display: "flex", gap: "14px", alignItems: "center", backgroundColor: "#0b0f19", padding: "10px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.08)" }}>
                         <div style={{ width: "90px", aspectRatio: "3 / 4", borderRadius: "6px", overflow: "hidden", flexShrink: 0, border: "1px solid rgba(255,255,255,0.15)" }}>
-                          <img
+                          <img loading="lazy" decoding="async"
                             src={image}
                             alt="3:4 Preview"
                             onError={(e) => { (e.currentTarget as HTMLImageElement).src = DEFAULT_BANNER_IMG; }}

@@ -429,7 +429,7 @@ export default function QuestionsAdminPage() {
                     const isSelected = ch._id === selectedChapterId;
                     return (
                       <div key={ch._id} onClick={() => handleSelectChapter(ch._id)} style={{ padding: "10px", borderRadius: "8px", backgroundColor: isSelected ? "rgba(0, 210, 180, 0.12)" : "rgba(255,255,255,0.03)", border: isSelected ? "1px solid rgba(0, 210, 180, 0.4)" : "1px solid transparent", cursor: "pointer", display: "flex", alignItems: "center", gap: "10px", transition: "all 0.15s ease" }}>
-                        <img src={ch.cover || "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c"} alt="" onError={(e) => { (e.currentTarget as HTMLImageElement).src = "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c"; }} style={{ width: "32px", height: "42px", objectFit: "cover", borderRadius: "4px", backgroundColor: "#0b0f19" }} />
+                        <img loading="lazy" decoding="async" src={ch.cover || "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c"} alt="" onError={(e) => { (e.currentTarget as HTMLImageElement).src = "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c"; }} style={{ width: "32px", height: "42px", objectFit: "cover", borderRadius: "4px", backgroundColor: "#0b0f19" }} />
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ fontSize: "13px", fontWeight: 600, color: isSelected ? "#00D2B4" : "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginBottom: "2px" }}>{ch.title}</div>
                           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>

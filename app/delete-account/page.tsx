@@ -819,7 +819,7 @@ function DeleteAccountContent() {
               <div style={styles.userPillLeft}>
                 {authUser.image ? (
                   /* eslint-disable-next-line @next/next/no-img-element */
-                  <img src={authUser.image} alt={authUser.name} style={styles.avatar} />
+                  <img loading="lazy" decoding="async" src={authUser.image} alt={authUser.name} style={styles.avatar} />
                 ) : (
                   <div style={styles.avatarFallback}>{authUser.name.charAt(0).toUpperCase()}</div>
                 )}

@@ -537,7 +537,7 @@ export default function ChaptersAdminPage() {
                       </div>
                     )}
 
-                    <img src={ch.cover} alt={ch.title} onError={(e) => { (e.currentTarget as HTMLImageElement).src = "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=300"; }} style={{ width: "84px", height: "122px", objectFit: "cover", borderRadius: "8px", backgroundColor: "#161d2d", flexShrink: 0 }} />
+                    <img loading="lazy" decoding="async" src={ch.cover} alt={ch.title} onError={(e) => { (e.currentTarget as HTMLImageElement).src = "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=300"; }} style={{ width: "84px", height: "122px", objectFit: "cover", borderRadius: "8px", backgroundColor: "#161d2d", flexShrink: 0 }} />
 
                     <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                       <div style={{ paddingRight: "32px" }}>
