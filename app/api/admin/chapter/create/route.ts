@@ -85,6 +85,7 @@ export async function POST(req: NextRequest) {
       toc: body.toc ?? [],
       transcript: lyricsText,
       lyrics: lyricsText,
+      sources: String(body.sources || "").trim(),
     });
 
     const adminRole = req.headers.get("x-admin-role") || "admin";

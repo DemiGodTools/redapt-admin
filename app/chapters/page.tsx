@@ -36,6 +36,7 @@ interface IChapterItem {
   toc?: ITocItem[];
   transcript?: string;
   lyrics?: string;
+  sources?: string;
   createdAt?: string;
 }
 
@@ -240,6 +241,7 @@ export default function ChaptersAdminPage() {
   const [formProtected, setFormProtected] = useState(true);
   const [formToc, setFormToc] = useState<ITocItem[]>([]);
   const [formTranscript, setFormTranscript] = useState("");
+  const [formSources, setFormSources] = useState("");
 
   const fetchData = async () => {
     try {
@@ -330,7 +332,7 @@ export default function ChaptersAdminPage() {
   const resetForm = () => {
     setEditingId(null); setFormTitle(""); setFormDetails(""); setFormMedia(""); setFormCover(""); setFormAuthor("");
     setFormType("pdf"); setFormPlan(0); setFormCategory(categories[0]?._id || ""); setFormSubCategory(""); setFormSeries("");
-    setFormTrending(false); setFormDownloadable(true); setFormProtected(true); setFormToc([]); setFormTranscript("");
+    setFormTrending(false); setFormDownloadable(true); setFormProtected(true); setFormToc([]); setFormTranscript(""); setFormSources("");
     setModalTab("toc"); setUploadingPdf(false); setUploadingCover(false);
   };
 
@@ -344,7 +346,7 @@ export default function ChaptersAdminPage() {
     setFormSubCategory(typeof ch.subCategory === "object" ? ch.subCategory?._id : ch.subCategory || "");
     setFormSeries(seriesInfo?.id || ""); setFormTrending(Boolean(ch.isTrending));
     setFormDownloadable(ch.isDownloadable ?? true); setFormProtected(ch.isProtected !== undefined ? Boolean(ch.isProtected) : true);
-    setFormToc(Array.isArray(ch.toc) ? ch.toc : []); setFormTranscript(ch.transcript || ch.lyrics || "");
+    setFormToc(Array.isArray(ch.toc) ? ch.toc : []); setFormTranscript(ch.transcript || ch.lyrics || ""); setFormSources(ch.sources || "");
     setModalTab("toc"); setActiveDetailId(null); setShowModal(true);
   };
 
@@ -411,6 +413,7 @@ export default function ChaptersAdminPage() {
         isDownloadable: formDownloadable, isProtected: formProtected, toc: formToc.filter((t) => t.title.trim() && t.cut.trim()),
         transcript: formType === "audio" ? formTranscript.trim() : "",
         lyrics: formType === "audio" ? formTranscript.trim() : "",
+        sources: formSources.trim(),
       };
       const url = editingId ? `/api/admin/chapter?id=${editingId}` : `/api/admin/chapter`;
       const method = editingId ? "PUT" : "POST";
@@ -614,6 +617,20 @@ export default function ChaptersAdminPage() {
                     <div><label style={labelStyle}>Author / Creator *</label><input type="text" required placeholder="e.g. Stan Lee" value={formAuthor} onChange={(e) => setFormAuthor(e.target.value)} style={inputStyle} /></div>
                   </div>
                   <div><label style={labelStyle}>Details / Overview *</label><textarea rows={2} required placeholder="Chapter summary..." value={formDetails} onChange={(e) => setFormDetails(e.target.value)} style={inputStyle} /></div>
+
+                  <div>
+                    <label style={labelStyle}>Sources / Research Links</label>
+                    <textarea
+                      rows={3}
+                      placeholder={"Paste reference links or citations (e.g. WHO Study - https://example.com/paper)"}
+                      value={formSources}
+                      onChange={(e) => setFormSources(e.target.value)}
+                      style={{ ...inputStyle, fontSize: "12.5px", lineHeight: "1.5" }}
+                    />
+                    <span style={{ display: "block", fontSize: "11px", color: "#6b7280", marginTop: "4px" }}>
+                      Any URLs included here automatically appear as blue clickable links in the app&apos;s Source tab.
+                    </span>
+                  </div>
                   
                   <div>
                     <label style={labelStyle}>Media File (PDF / Audio) *</label>

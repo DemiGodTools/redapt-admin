@@ -30,6 +30,7 @@ export async function PUT(
       "questions",
       "transcript",
       "lyrics",
+      "sources",
     ];
 
     for (const field of fields) {

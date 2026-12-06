@@ -15,6 +15,7 @@ export interface CreateChapterBody {
   isDownloadable?: boolean;
   transcript?: string;
   lyrics?: string;
+  sources?: string;
   toc?: {
     cut: string;
     title: string;

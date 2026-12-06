@@ -26,6 +26,7 @@ export interface IChapter {
   total: number;
   transcript?: string;
   lyrics?: string;
+  sources?: string;
   toc: {
     cut: string;
     title: string;

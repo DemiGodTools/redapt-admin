@@ -130,7 +130,7 @@ export async function GET(
     recordBandwidthEgress(key, estMediaBytes).catch(() => {});
 
     const response = NextResponse.redirect(cdnUrl, 307);
-    response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Cache-Control", "private, max-age=300");
     return response;
   } catch (error: any) {
     console.error("Media stream redirect error:", error);

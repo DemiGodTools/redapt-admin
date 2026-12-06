@@ -89,6 +89,7 @@ export async function POST(req: NextRequest) {
       toc = [],
       transcript = "",
       lyrics = "",
+      sources = "",
     } = body;
 
     if (!title?.trim() || !details?.trim() || !media?.trim() || !cover?.trim() || !author?.trim() || !category) {
@@ -125,6 +126,7 @@ export async function POST(req: NextRequest) {
       toc: Array.isArray(toc) ? toc.filter((t: any) => t.title?.trim() && t.cut?.trim()) : [],
       transcript: lyricsVal,
       lyrics: lyricsVal,
+      sources: String(sources || "").trim(),
       questions: [],
       comments: [],
       likes: 0,
@@ -225,6 +227,10 @@ export async function PUT(req: NextRequest) {
       const val = body.type === "audio" ? String(body.lyrics ?? body.transcript ?? "").trim() : "";
       updateFields.transcript = val;
       updateFields.lyrics = val;
+    }
+
+    if (body.sources !== undefined) {
+      updateFields.sources = String(body.sources || "").trim();
     }
 
     const updatedChapter = await Chapter.findByIdAndUpdate(
