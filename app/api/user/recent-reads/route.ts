@@ -68,6 +68,27 @@ export async function POST(req: NextRequest) {
     }
 
     const rawList: any[] = user.recentReads || [];
+    const existingEntry = rawList.find(
+      (item: any) => String(item.chapter?._id || item.chapter) === String(chapterId)
+    );
+    const existingReadtillNum = existingEntry ? parseInt(String(existingEntry.readtill || "0"), 10) || 0 : 0;
+    const existingTotalNum = existingEntry ? parseInt(String(existingEntry.total || "0"), 10) || 0 : 0;
+
+    const incomingReadtillNum = parseInt(String(readtill || "0"), 10) || 0;
+    const incomingTotalNum = parseInt(String(total || "0"), 10) || 0;
+
+    // Never let an unloaded client exit (0 / 1) clobber valid saved duration or progress
+    const safeTotal =
+      incomingTotalNum > 1
+        ? String(incomingTotalNum)
+        : existingTotalNum > 1
+        ? String(existingTotalNum)
+        : String(total || "1");
+    const safeReadtill =
+      incomingReadtillNum === 0 && existingReadtillNum > 0 && incomingTotalNum <= 1
+        ? String(existingReadtillNum)
+        : String(readtill || "1");
+
     // Filter out existing entry for this chapter
     const filtered = rawList.filter(
       (item: any) => String(item.chapter?._id || item.chapter) !== String(chapterId)
@@ -76,8 +97,8 @@ export async function POST(req: NextRequest) {
     // Unshift the newly updated progress
     filtered.unshift({
       chapter: chapterId,
-      readtill: String(readtill || "1"),
-      total: String(total || "1"),
+      readtill: safeReadtill,
+      total: safeTotal,
       readAt: new Date(),
     });
 

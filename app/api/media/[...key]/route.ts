@@ -123,14 +123,15 @@ export async function GET(
       }
     }
 
-    // ⚡ 2. Large Media (Audio / Heavy PDFs): Uncached 307 Redirect to fresh 6h CDN URL
-    // Never cache the 307 itself at the edge so every redirect carries a fresh 6h expiration.
+    // ⚡ 2. Large Media (Audio / Heavy PDFs): 307 Redirect to 6h signed CDN URL.
+    // Cache the 307 briefly at the edge (5 min) while the signed URL remains valid for 6h
+    // so range requests and replays skip cold serverless invocations.
     const estMediaBytes =
       key.endsWith(".mp3") || key.endsWith(".m4a") || key.endsWith(".opus") ? 3500000 : 1500000;
     recordBandwidthEgress(key, estMediaBytes).catch(() => {});
 
     const response = NextResponse.redirect(cdnUrl, 307);
-    response.headers.set("Cache-Control", "private, max-age=300");
+    response.headers.set("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=60");
     return response;
   } catch (error: any) {
     console.error("Media stream redirect error:", error);

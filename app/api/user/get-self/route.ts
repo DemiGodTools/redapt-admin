@@ -5,6 +5,8 @@ import "@/models/Chapter.model";
 import { validateAndRollStreak } from "@/lib/streakHelper";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { getAuthenticatedUser } from "@/lib/userAuth";
+import { IS_EARLY_ACCESS_FREE } from "@/lib/verifyUserEntitlement";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 
 export async function GET(req: NextRequest) {
   try {
@@ -31,7 +33,7 @@ export async function GET(req: NextRequest) {
       })
       .populate({
         path: "recentReads.chapter",
-        select: "title cover type for author category",
+        select: "title cover type for author category media duration total",
         populate: { path: "category", select: "name", strictPopulate: false },
         strictPopulate: false,
       })
@@ -64,6 +66,27 @@ export async function GET(req: NextRequest) {
         },
       }
     ).catch(() => {});
+
+    const effectivePlan = IS_EARLY_ACCESS_FREE ? 3 : (user.subscription?.plan ?? 0);
+    if (Array.isArray((user as any).recentReads)) {
+      (user as any).recentReads = (user as any).recentReads.map((entry: any) => {
+        if (!entry?.chapter || typeof entry.chapter !== "object") return entry;
+        const reqPlan = Number(entry.chapter.for) || 0;
+        if (effectivePlan < reqPlan) {
+          return { ...entry, chapter: { ...entry.chapter, media: "", streamUrl: "" } };
+        }
+        if (entry.chapter.media) {
+          return {
+            ...entry,
+            chapter: {
+              ...entry.chapter,
+              streamUrl: resolveDirectCdnUrlIfMediaProxy(entry.chapter.media),
+            },
+          };
+        }
+        return entry;
+      });
+    }
 
     const userObj = {
       ...user,

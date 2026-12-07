@@ -11,6 +11,7 @@ import { Chapter } from "@/models/Chapter.model";
 import { Question } from "@/models/Question.model";
 import { User } from "@/models/User.model";
 import { IS_EARLY_ACCESS_FREE, getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -75,8 +76,12 @@ export async function GET(
     // ⚡ 2. REAL-WORLD SECURITY CHECK: Data hiding
     const requiredPlan = Number(chapter.for) || 0;
     if (userPlan < requiredPlan) {
-      // Empty the PDF link so bypassers get nothing
-      chapter.media = ""; 
+      // Empty the media link so bypassers get nothing
+      chapter.media = "";
+      chapter.streamUrl = "";
+    } else if (chapter.media) {
+      // Direct signed CDN URL bypasses Vercel 307 hop on playback & Range seeks
+      chapter.streamUrl = resolveDirectCdnUrlIfMediaProxy(chapter.media);
     }
 
     // Ensure lyrics & transcript are always synchronized and available

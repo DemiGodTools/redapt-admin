@@ -49,6 +49,8 @@ const ChapterSchema = new Schema<IChapter>(
     },
     likes: { type: Number, default: 0, min: 0 },
     author: { type: String, required: true },
+    total: { type: Number, default: 0, min: 0 },
+    duration: { type: Number, default: 0, min: 0 },
     isDownloadable: { type: Boolean, default: true },
     isProtected: { type: Boolean, default: true }, // ⚡ Screenshot Protection Flag
     toc: [

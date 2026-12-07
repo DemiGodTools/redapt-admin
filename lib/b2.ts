@@ -79,6 +79,37 @@ export function getCdnSignedUrl(key: string, expiresInSeconds: number = 21600): 
 }
 
 /**
+ * Resolves a `/api/media/<key>` proxy URL directly to a signed Cloudflare CDN URL
+ * so mobile audio/PDF streaming bypasses the Vercel serverless 307 redirect hop.
+ */
+export function resolveDirectCdnUrlIfMediaProxy(
+  mediaUrl?: string | null,
+  expiresInSeconds: number = 21600
+): string {
+  if (!mediaUrl || typeof mediaUrl !== "string") return "";
+  const trimmed = mediaUrl.trim();
+  if (!trimmed || !trimmed.includes("/api/media/")) return trimmed;
+  if (!process.env.CDN_SIGNING_SECRET?.trim()) return trimmed;
+  try {
+    const afterMedia = trimmed.split("/api/media/")[1]?.split("?")[0];
+    if (!afterMedia) return trimmed;
+    const decodedKey = afterMedia
+      .split("/")
+      .map((seg) => {
+        try {
+          return decodeURIComponent(seg);
+        } catch {
+          return seg;
+        }
+      })
+      .join("/");
+    return getCdnSignedUrl(decodedKey, expiresInSeconds);
+  } catch {
+    return trimmed;
+  }
+}
+
+/**
  * Format bytes to readable string (KB, MB, GB)
  */
 export function formatBytes(bytes: number): string {

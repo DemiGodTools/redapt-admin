@@ -24,6 +24,8 @@ export interface IChapter {
   likes: number;
   author: string;
   total: number;
+  duration?: number;
+  streamUrl?: string;
   transcript?: string;
   lyrics?: string;
   sources?: string;
