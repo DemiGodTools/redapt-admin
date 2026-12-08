@@ -123,6 +123,29 @@ export function formatBytes(bytes: number): string {
 let cachedB2SizeMap: { map: Map<string, number>; rawContents: any[]; expiresAt: number } | null = null;
 
 /**
+ * Lists all objects in the B2 bucket using ContinuationToken pagination.
+ */
+export async function listAllB2Objects(): Promise<any[]> {
+  const allContents: any[] = [];
+  let continuationToken: string | undefined;
+
+  do {
+    const cmd = new ListObjectsV2Command({
+      Bucket: B2_BUCKET,
+      MaxKeys: 1000,
+      ContinuationToken: continuationToken,
+    });
+    const res = await b2Client.send(cmd);
+    if (res.Contents?.length) {
+      allContents.push(...res.Contents);
+    }
+    continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+  } while (continuationToken);
+
+  return allContents;
+}
+
+/**
  * Lists B2 objects with short in-memory cache to quickly look up file sizes
  */
 export async function getB2ObjectSizeMap(): Promise<{ map: Map<string, number>; rawContents: any[] }> {
@@ -132,12 +155,7 @@ export async function getB2ObjectSizeMap(): Promise<{ map: Map<string, number>; 
   }
 
   try {
-    const cmd = new ListObjectsV2Command({
-      Bucket: B2_BUCKET,
-      MaxKeys: 1000,
-    });
-    const res = await b2Client.send(cmd);
-    const contents = res.Contents || [];
+    const contents = await listAllB2Objects();
     const map = new Map<string, number>();
 
     contents.forEach((item) => {

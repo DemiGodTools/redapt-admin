@@ -2,59 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { b2Client, B2_BUCKET, getB2PublicUrl } from "@/lib/b2";
-import { jwtVerify } from "jose";
+import {
+  ALLOWED_UPLOAD_FOLDERS,
+  isAllowedUploadMime,
+  isUploadAuthorized,
+  sanitizeUploadFolder,
+} from "@/lib/uploadPolicy";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_FOLDERS = new Set(["media", "covers", "banners", "avatars", "profiles", "books", "chapters"]);
-
-const ALLOWED_MIME_PREFIXES = [
-  "image/",
-  "audio/",
-  "application/pdf",
-  "application/octet-stream",
-];
-
-async function isAuthorizedCaller(req: NextRequest): Promise<boolean> {
-  // 1. Admin Secret header check
-  const adminSecret = req.headers.get("x-admin-secret") || req.headers.get("admin-secret");
-  if (adminSecret && process.env.ADMIN_SECRET && adminSecret === process.env.ADMIN_SECRET) {
-    return true;
-  }
-
-  // 2. Bearer JWT or Admin Cookie check (User or Admin)
-  const authHeader = req.headers.get("authorization") || req.headers.get("Authorization");
-  const cookieToken = req.cookies.get("adminToken")?.value;
-  const candidateToken = authHeader?.startsWith("Bearer ")
-    ? authHeader.replace(/^Bearer\s+/i, "").trim()
-    : cookieToken;
-
-  if (candidateToken && candidateToken !== "undefined" && candidateToken !== "null") {
-    const rawSecret =
-      process.env.JWT_SECRET ||
-      process.env.NEXTAUTH_SECRET ||
-      "readapt_super_secret_jwt_key_12345";
-    const cleanSecret = rawSecret.replace(/["']/g, "").trim();
-    for (const s of [cleanSecret, rawSecret.trim(), "readapt_super_secret_jwt_key_12345"]) {
-      try {
-        const secret = new TextEncoder().encode(s);
-        await jwtVerify(candidateToken, secret);
-        return true;
-      } catch {}
-    }
-  }
-
-  // 3. In dev mode allow testing
-  if (process.env.NODE_ENV !== "production") {
-    return true;
-  }
-
-  return false;
-}
-
 export async function POST(req: NextRequest) {
   try {
-    const authorized = await isAuthorizedCaller(req);
+    const authorized = await isUploadAuthorized(req);
     if (!authorized) {
       return NextResponse.json(
         { error: "Unauthorized: authentication required to request upload presigned URLs" },
@@ -72,17 +31,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const cleanFolder = folder.toLowerCase().replace(/[^a-z0-9_-]/g, "");
-    if (!ALLOWED_FOLDERS.has(cleanFolder)) {
+    const cleanFolder = sanitizeUploadFolder(folder);
+    if (!cleanFolder) {
       return NextResponse.json(
-        { error: `Invalid folder target. Allowed: ${Array.from(ALLOWED_FOLDERS).join(", ")}` },
+        { error: `Invalid folder target. Allowed: ${Array.from(ALLOWED_UPLOAD_FOLDERS).join(", ")}` },
         { status: 400 }
       );
     }
 
-    const cleanContentType = (contentType || "application/octet-stream").toLowerCase();
-    const isMimeAllowed = ALLOWED_MIME_PREFIXES.some((prefix) => cleanContentType.startsWith(prefix));
-    if (!isMimeAllowed) {
+    const cleanContentType = (contentType || "application/octet-stream").toLowerCase().trim();
+    if (!isAllowedUploadMime(cleanContentType)) {
       return NextResponse.json(
         { error: "Disallowed MIME type for upload" },
         { status: 400 }

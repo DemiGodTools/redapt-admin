@@ -387,16 +387,14 @@ export default function SeriesAdminPage() {
     if (!file) return;
     setUploadingCover(true);
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const res = await fetch("/api/upload", { method: "POST", body: formData });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.success && data?.url) {
-        setFormCover(data.url);
-        alert(`Cover image uploaded successfully!`);
-      } else { alert(data?.message || "File upload failed"); }
-    } catch (err: any) { alert(err?.message || "Error uploading file"); } finally {
-      setUploadingCover(false); e.target.value = "";
+      const url = await uploadFileSmart(file, "series");
+      setFormCover(url);
+      alert("Cover image uploaded successfully!");
+    } catch (err: any) {
+      alert(err?.message || "Error uploading file");
+    } finally {
+      setUploadingCover(false);
+      e.target.value = "";
     }
   };
 

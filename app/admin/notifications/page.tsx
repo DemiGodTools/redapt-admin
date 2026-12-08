@@ -2,6 +2,7 @@
 
 import React, { useState, useRef } from "react";
 import AdminSidebar from "@/components/AdminSidebar";
+import { uploadFileSmart } from "@/lib/clientUpload";
 
 interface NotificationHistoryItem {
   _id: string;
@@ -275,23 +276,10 @@ export default function NotificationsAdminPage() {
     setUploadError("");
 
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("folder", "notifications");
-
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        body: formData,
-      });
-
-      const data = await res.json();
-      if (res.ok && data.success && data.url) {
-        setImageUrl(data.url);
-      } else {
-        setUploadError(data.message || "Failed to upload image to B2.");
-      }
+      const url = await uploadFileSmart(file, "notifications");
+      setImageUrl(url);
     } catch (err: any) {
-      setUploadError(err.message || "Network error while uploading image.");
+      setUploadError(err?.message || "Failed to upload image to B2.");
     } finally {
       setUploadingImage(false);
       if (fileInputRef.current) {

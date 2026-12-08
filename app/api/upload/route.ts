@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import sharp from "sharp";
 import { uploadBufferToB2 } from "@/lib/b2";
+import {
+  isAllowedUploadMime,
+  isUploadAuthorized,
+  sanitizeUploadFolder,
+} from "@/lib/uploadPolicy";
 
 export const dynamic = "force-dynamic";
 
@@ -22,25 +26,51 @@ function getMaxWidthForFolder(folder: string): number {
 
 export async function POST(req: NextRequest) {
   try {
-    const formData = await req.formData();
-    const file = formData.get("file") as File;
-    const folder = (formData.get("folder") as string) || "media";
+    const authorized = await isUploadAuthorized(req);
+    if (!authorized) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized: authentication required" },
+        { status: 401 }
+      );
+    }
 
-    if (!file) {
+    const formData = await req.formData();
+    const file = formData.get("file") as File | null;
+    const rawFolder = (formData.get("folder") as string) || "media";
+
+    if (!file || typeof file.arrayBuffer !== "function") {
       return NextResponse.json(
         { success: false, message: "No file uploaded" },
         { status: 400 }
       );
     }
 
+    const folder = sanitizeUploadFolder(rawFolder);
+    if (!folder) {
+      return NextResponse.json(
+        { success: false, message: "Invalid upload folder target" },
+        { status: 400 }
+      );
+    }
+
+    const originalType = (file.type || "application/octet-stream").toLowerCase().trim();
+    if (!isAllowedUploadMime(originalType)) {
+      return NextResponse.json(
+        { success: false, message: "Disallowed MIME type for upload" },
+        { status: 400 }
+      );
+    }
+
     const arrayBuffer = await file.arrayBuffer();
     let buffer: Buffer = Buffer.from(arrayBuffer);
-    let uploadName = file.name;
-    let uploadType = file.type || "application/octet-stream";
+    let uploadName = file.name || `upload-${Date.now()}`;
+    let uploadType = originalType;
 
-    // Compress & resize raster images to WebP at upload time
-    if (OPTIMIZABLE_IMAGE_TYPES.has(uploadType.toLowerCase())) {
+    // Compress & resize raster images to WebP at upload time.
+    // Lazy-load sharp so a missing native binary never crashes route initialization.
+    if (OPTIMIZABLE_IMAGE_TYPES.has(uploadType)) {
       try {
+        const { default: sharp } = await import("sharp");
         const maxWidth = getMaxWidthForFolder(folder);
         buffer = await sharp(buffer)
           .rotate() // auto-orient based on EXIF

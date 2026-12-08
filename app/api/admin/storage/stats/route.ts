@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { ListObjectsV2Command } from "@aws-sdk/client-s3";
-import { b2Client, B2_BUCKET, formatBytes } from "@/lib/b2";
+import { B2_BUCKET, formatBytes, listAllB2Objects } from "@/lib/b2";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Series } from "@/models/Series.model";
@@ -17,24 +16,17 @@ export async function GET() {
   try {
     await connectMongo();
 
-    // 1. Fetch S3 B2 objects
-    const cmd = new ListObjectsV2Command({
-      Bucket: B2_BUCKET,
-      MaxKeys: 1000,
-    });
-
-    const [b2Res, chapters, allSeries, banners, users] = await Promise.all([
-      b2Client.send(cmd).catch((err) => {
+    // 1. Fetch all S3 B2 objects with pagination
+    const [contents, chapters, allSeries, banners, users] = await Promise.all([
+      listAllB2Objects().catch((err) => {
         console.warn("B2 list error:", err);
-        return { Contents: [] };
+        return [];
       }),
       Chapter.find({}).select("title media cover type author").lean(),
       Series.find({}).select("title cover type author").lean(),
       Banner.find({}).select("title image type redirectionType").lean(),
       User.find({ image: { $exists: true, $ne: "" } }).select("name email image").limit(50).lean(),
     ]);
-
-    const contents = b2Res.Contents || [];
 
     // 2. Build reverse lookup index to match files to in-app book/series/banner names
     // Key/Filename -> In-app description

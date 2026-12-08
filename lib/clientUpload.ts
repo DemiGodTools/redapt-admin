@@ -84,10 +84,10 @@ export async function uploadFileSmart(
         if (xhr.status >= 200 && xhr.status < 300 && data?.success && data?.url) {
           resolve(data.url);
         } else {
-          reject(new Error(data?.message || "Upload failed"));
+          reject(new Error(data?.message || data?.error || `Upload failed (HTTP ${xhr.status})`));
         }
       } catch {
-        reject(new Error("Upload response parsing error"));
+        reject(new Error(`Upload failed (HTTP ${xhr.status}): unexpected non-JSON server response`));
       }
     };
 

@@ -98,18 +98,20 @@ export async function GET(
         if (b2Res.ok && b2Res.body && upstreamLength <= MAX_PROXY_BYTES) {
           const contentType =
             b2Res.headers.get("content-type") || guessMimeType(key);
-          const contentLength = upstreamLength || 180000;
+          const headers: Record<string, string> = {
+            "Content-Type": contentType,
+            "Cache-Control":
+              "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400",
+            "CDN-Cache-Control": "public, s-maxage=2592000",
+            "Vercel-CDN-Cache-Control": "public, s-maxage=2592000",
+          };
+          if (upstreamLength > 0) {
+            headers["Content-Length"] = String(upstreamLength);
+          }
 
           return new Response(b2Res.body, {
             status: 200,
-            headers: {
-              "Content-Type": contentType,
-              "Content-Length": String(contentLength),
-              "Cache-Control":
-                "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400",
-              "CDN-Cache-Control": "public, s-maxage=2592000",
-              "Vercel-CDN-Cache-Control": "public, s-maxage=2592000",
-            },
+            headers,
           });
         }
 
