@@ -1,35 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
-import { jwtVerify } from "jose";
+import { getAuthenticatedUser } from "@/lib/userAuth";
+import { getSystemRemoteConfig } from "@/lib/remoteConfig";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    let userEmail: string | null = null;
-
-    // 1. Authenticate via Bearer JWT token first
-    const authHeader = req.headers.get("authorization") || req.headers.get("Authorization");
-    if (authHeader?.startsWith("Bearer ")) {
-      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-      if (token && token !== "undefined" && token !== "null") {
-        try {
-          const rawSecret =
-            process.env.JWT_SECRET ||
-            process.env.NEXTAUTH_SECRET ||
-            "readapt_super_secret_jwt_key_12345";
-          const secret = new TextEncoder().encode(rawSecret.trim());
-          const { payload } = await jwtVerify(token, secret);
-          userEmail = ((payload as any)?.email || (payload as any)?.user?.email || null) as string | null;
-        } catch {}
-      }
-    }
-
-    // 2. Controlled fallback: only allow x-user-email in development mode
-    if (!userEmail && (process.env.NODE_ENV !== "production" || process.env.ALLOW_DEV_HEADERS === "true")) {
-      userEmail = req.headers.get("x-user-email");
-    }
+    const authUser = await getAuthenticatedUser(req);
+    const userEmail = authUser?.email || null;
 
     if (!userEmail) {
       return NextResponse.json(
@@ -38,25 +18,48 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const remoteConfig = await getSystemRemoteConfig();
+    if (!remoteConfig.isEarlyBadgeLive) {
+      return NextResponse.json(
+        { success: false, message: "Early Reader Badge is not live yet" },
+        { status: 403 }
+      );
+    }
+
     await connectMongo();
 
-    const user = await User.findOneAndUpdate(
-      { email: userEmail, isEarlyReader: true },
-      { $set: { hasClaimedEarlyBadge: true, updatedAt: new Date() } },
-      { new: true }
-    );
+    const existingUser = await User.findOne(
+      { email: userEmail },
+      { isEarlyReader: 1, hasClaimedEarlyBadge: 1 }
+    ).lean();
 
-    if (!user) {
+    if (!existingUser || !existingUser.isEarlyReader) {
       return NextResponse.json(
         { success: false, message: "User is not eligible for early reader badge" },
         { status: 400 }
       );
     }
 
+    if (existingUser.hasClaimedEarlyBadge) {
+      return NextResponse.json({
+        success: true,
+        message: "Early Reader Badge already claimed",
+        hasClaimedEarlyBadge: true,
+        alreadyClaimed: true,
+      });
+    }
+
+    await User.findOneAndUpdate(
+      { email: userEmail, isEarlyReader: true, hasClaimedEarlyBadge: { $ne: true } },
+      { $set: { hasClaimedEarlyBadge: true, updatedAt: new Date() } },
+      { new: true }
+    );
+
     return NextResponse.json({
       success: true,
       message: "Early Reader Badge claimed successfully!",
       hasClaimedEarlyBadge: true,
+      alreadyClaimed: false,
     });
   } catch (err: any) {
     console.error("Claim badge error:", err);

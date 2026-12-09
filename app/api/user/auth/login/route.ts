@@ -10,6 +10,7 @@ import { Comment } from "@/models/Comment.model";
 import { purgeExpiredDeletions } from "@/lib/accountDeletion";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { checkRateLimit, getClientIp, getJwtSigningSecret } from "@/lib/userAuth";
+import { getSystemRemoteConfig } from "@/lib/remoteConfig";
 
 interface GoogleTokenInfo {
   email?: string;
@@ -185,7 +186,8 @@ export async function POST(req: Request) {
     let isNewUser = !user;
     let wasDeletionCancelled = false;
 
-    const isEarlyReaderPhase = process.env.EARLY_READER_PHASE !== "false";
+    const remoteConfig = await getSystemRemoteConfig();
+    const isEarlyReaderPhase = remoteConfig.earlyReaderPhase;
 
     if (!user) {
       const createUserWithHandle = async (suffixLen: number) => {
@@ -350,7 +352,7 @@ export async function POST(req: Request) {
       .select("-__v");
 
     const userObj = (populatedUser ? populatedUser.toObject() : user.toObject ? user.toObject() : user) as any;
-    userObj.isEarlyBadgeLive = process.env.EARLY_BADGE_LIVE === "true";
+    userObj.isEarlyBadgeLive = remoteConfig.isEarlyBadgeLive;
 
     return NextResponse.json({
       success: true,

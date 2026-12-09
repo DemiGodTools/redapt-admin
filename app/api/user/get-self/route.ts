@@ -7,6 +7,8 @@ import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { getAuthenticatedUser } from "@/lib/userAuth";
 import { IS_EARLY_ACCESS_FREE } from "@/lib/verifyUserEntitlement";
 import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
+import { getSystemRemoteConfig } from "@/lib/remoteConfig";
 
 export async function GET(req: NextRequest) {
   try {
@@ -28,13 +30,17 @@ export async function GET(req: NextRequest) {
     const user = await User.findOne({ email: userEmail })
       .populate({
         path: "likes",
-        select: "title cover type for author category",
+        select: "title cover type for author category series",
+        populate: { path: "series", select: "title type cover", strictPopulate: false },
         strictPopulate: false,
       })
       .populate({
         path: "recentReads.chapter",
-        select: "title cover type for author category media duration total",
-        populate: { path: "category", select: "name", strictPopulate: false },
+        select: "title cover type for author category series media duration total",
+        populate: [
+          { path: "category", select: "name", strictPopulate: false },
+          { path: "series", select: "title type cover", strictPopulate: false },
+        ],
         strictPopulate: false,
       })
       .select("-__v")
@@ -88,9 +94,28 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    // Ensure legacy chapters without Chapter.series still carry lightweight series metadata
+    const chaptersToEnrich: any[] = [];
+    if (Array.isArray((user as any).likes)) {
+      for (const ch of (user as any).likes) {
+        if (ch && typeof ch === "object") chaptersToEnrich.push(ch);
+      }
+    }
+    if (Array.isArray((user as any).recentReads)) {
+      for (const entry of (user as any).recentReads) {
+        if (entry?.chapter && typeof entry.chapter === "object") {
+          chaptersToEnrich.push(entry.chapter);
+        }
+      }
+    }
+    if (chaptersToEnrich.length > 0) {
+      await attachSeriesMetadataToChapters(chaptersToEnrich);
+    }
+
+    const remoteConfig = await getSystemRemoteConfig();
     const userObj = {
       ...user,
-      isEarlyBadgeLive: process.env.EARLY_BADGE_LIVE === "true",
+      isEarlyBadgeLive: remoteConfig.isEarlyBadgeLive,
     };
 
     return NextResponse.json(

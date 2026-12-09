@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
+import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
 
 interface ByIdsBody {
   ids: string[];
@@ -43,7 +44,12 @@ export async function POST(req: Request) {
       query = query.select("-lyrics -transcript -toc -questions -qnaComments");
     }
 
-    const chapters = await query.populate("category").lean();
+    const chapters = await query
+      .populate("category")
+      .populate({ path: "series", select: "title type cover", strictPopulate: false })
+      .lean();
+
+    await attachSeriesMetadataToChapters(chapters as any[]);
 
     const mappedChapters = chapters.map((c: any) => {
       const legacyLen = Array.isArray(c.comments) ? c.comments.length : 0;

@@ -609,6 +609,19 @@ export default function AdminDashboard() {
                     </Link>
                   )}
 
+                  {canAccessModule("dashboard") && (
+                    <Link
+                      href="/admin/countdown"
+                      style={shortcutItemStyle}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        <div style={{ color: "#00D2B4" }}>⏱</div>
+                        <span>Countdown</span>
+                      </div>
+                      <span style={{ ...badgeStyle, color: "#00D2B4" }}>Live</span>
+                    </Link>
+                  )}
+
                 </div>
               </div>
 

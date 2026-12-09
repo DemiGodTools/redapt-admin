@@ -9,7 +9,7 @@ import path from "path";
  * 1. FIREBASE_SERVICE_ACCOUNT_KEY env variable (JSON string or base64 - ideal for Vercel/Production)
  * 2. Or local file 'firebase-service-account.json' in redapt-admin root
  */
-function getFirebaseAdminApp(): App {
+export function getFirebaseAdminApp(): App {
   const existingApps = getApps();
   if (existingApps.length > 0) {
     return existingApps[0]!;

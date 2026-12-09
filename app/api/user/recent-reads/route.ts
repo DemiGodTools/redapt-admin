@@ -4,6 +4,7 @@ import { User } from "@/models/User.model";
 import "@/models/Chapter.model";
 import "@/models/Category.model";
 import { getAuthenticatedUser } from "@/lib/userAuth";
+import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
 
 async function getEmailFromRequest(req: NextRequest): Promise<string | null> {
   const authUser = await getAuthenticatedUser(req);
@@ -21,13 +22,23 @@ export async function GET(req: NextRequest) {
     const user = await User.findOne({ email })
       .populate({
         path: "recentReads.chapter",
-        populate: { path: "category" },
+        populate: [
+          { path: "category" },
+          { path: "series", select: "title type cover", strictPopulate: false },
+        ],
       })
       .select("recentReads")
       .lean();
 
     if (!user) {
       return NextResponse.json({ success: false, message: "User not found" }, { status: 404 });
+    }
+
+    const validRecentChapters = ((user as any).recentReads || [])
+      .map((r: any) => r?.chapter)
+      .filter((c: any) => c && typeof c === "object");
+    if (validRecentChapters.length > 0) {
+      await attachSeriesMetadataToChapters(validRecentChapters);
     }
 
     // Format for app consumption
