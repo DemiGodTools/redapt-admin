@@ -109,7 +109,7 @@ export default function AdminLoginPage() {
             <label style={labelStyle}>Email Address</label>
             <div style={inputWrapperStyle}>
               <div style={iconLeftStyle}><Icons.Mail /></div>
-              <input type="email" required placeholder="name@readapt.com" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} />
+              <input type="email" required placeholder="name@gmail.com" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} />
             </div>
           </div>
 

@@ -983,7 +983,7 @@ function DeleteAccountContent() {
         <div style={styles.legalHeader}>
           <Icons.ShieldCheck />
           <h3 style={styles.legalTitle}>
-            Account Deletion Conditions & Google Play Data Safety Policy
+            Account Deletion Conditions
           </h3>
         </div>
 
@@ -1043,7 +1043,7 @@ function DeleteAccountContent() {
             <div>
               <h4 style={styles.legalItemTitle}>Data Protection & Privacy Desk</h4>
               <p style={styles.legalItemDesc}>
-                If you encounter issues during verification or require a copy of your personal data prior to scheduled destruction, contact our privacy compliance desk directly at <code style={styles.legalCode}>privacy@readapt.app</code> or <code style={styles.legalCode}>support@readapt.app</code>.
+                If you encounter issues during verification or require a copy of your personal data prior to scheduled destruction, contact our support desk directly at <code style={styles.legalCode}>readaptsupport@gmail.com</code>.
               </p>
             </div>
           </div>

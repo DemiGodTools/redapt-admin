@@ -382,7 +382,7 @@ export default function AdminSidebar({ children }: { children: React.ReactNode }
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
                       <div>
                         <label style={labelStyle}>Email Address</label>
-                        <input required type="email" value={form.email} onChange={e => setForm({...form, email: e.target.value})} placeholder="member@readapt.com" style={inputStyle} />
+                        <input required type="email" value={form.email} onChange={e => setForm({...form, email: e.target.value})} placeholder="member@gmail.com" style={inputStyle} />
                       </div>
                       <div>
                         <label style={labelStyle}>{editingId ? "New Password (Optional)" : "Login Password"}</label>

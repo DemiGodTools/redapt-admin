@@ -3,7 +3,7 @@ PRIVACY POLICY FOR READAPT
 Last Updated: October 30, 2026
 Effective Date: October 30, 2026
 Application: Readapt (Mobile Application & Services)
-Contact: support@readapt.app
+Contact: readaptsupport@gmail.com
 Account Deletion Portal: https://redapt-admin.vercel.app/delete-account
 ================================================================================
 
@@ -136,6 +136,6 @@ or legal requirements. Any updates will be posted on this page with an updated
 9. CONTACT US
 If you have questions, feedback, or data privacy requests regarding this policy, 
 please contact us at:
-- Email: support@readapt.app
+- Email: readaptsupport@gmail.com
 - Deletion Portal: https://redapt-admin.vercel.app/delete-account
 ================================================================================
