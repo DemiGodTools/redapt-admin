@@ -47,11 +47,11 @@ export async function getVerifiedUserAndEntitlement(req: Request) {
     }
   }
 
-  // Strictly restrict x-user-email fallback to non-production / explicit dev flag
+  // Strictly restrict x-user-email fallback to non-production local development
   if (
     !email &&
     !userId &&
-    (process.env.NODE_ENV !== "production" || process.env.ALLOW_DEV_HEADERS === "true")
+    process.env.NODE_ENV !== "production"
   ) {
     email = req.headers.get("x-user-email") || req.headers.get("X-User-Email");
   }

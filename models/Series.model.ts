@@ -60,5 +60,7 @@ const SeriesSchema = new Schema<ISeries>(
   { timestamps: true }
 );
 
+SeriesSchema.index({ joinedCount: -1 });
+
 export const Series =
   models.Series || model<ISeries>("Series", SeriesSchema);

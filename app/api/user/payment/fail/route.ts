@@ -2,10 +2,12 @@ import connectMongo from "@/lib/connectMongo";
 import { Payment } from "@/models/Payment.model";
 import { User } from "@/models/User.model";
 import { NextRequest, NextResponse } from "next/server";
+import { getAuthenticatedUser } from "@/lib/userAuth";
 
 export async function POST(req: NextRequest) {
   try {
-    const userEmail = req.headers.get("x-user-email");
+    const authUser = await getAuthenticatedUser(req);
+    const userEmail = authUser?.email || null;
     if (!userEmail) {
       return NextResponse.json(
         { success: false, message: "Unauthorized (no user email)" },
@@ -15,6 +17,12 @@ export async function POST(req: NextRequest) {
 
     await connectMongo();
     const user = await User.findOne({ email: userEmail });
+    if (!user) {
+      return NextResponse.json(
+        { success: false, message: "User not found" },
+        { status: 404 },
+      );
+    }
 
     const updatedPayment = await Payment.findOneAndUpdate(
       { byUser: user._id, status: "pending" },

@@ -8,6 +8,7 @@ import "@/models/Chapter.model";
 import "@/models/Comment.model";
 import "@/models/Payment.model";
 import "@/models/Question.model";
+import "@/models/RateLimit.model";
 import "@/models/Series.model";
 import "@/models/Thought.model";
 import "@/models/User.model";

@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { Referral } from "@/models/Referral.model";
-import { jwtVerify } from "jose";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
+import { getAuthenticatedUser as resolveAuthUser } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -14,31 +14,8 @@ interface AuthIdentifier {
 }
 
 async function getAuthenticatedUser(req: NextRequest): Promise<AuthIdentifier> {
-  let userEmail = req.headers.get("x-user-email");
-  let userId = req.headers.get("x-user-id");
-
-  const authHeader = req.headers.get("authorization") || req.headers.get("Authorization");
-  if (authHeader?.startsWith("Bearer ")) {
-    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-    if (token && token !== "undefined" && token !== "null") {
-      try {
-        const rawSecret =
-          process.env.JWT_SECRET ||
-          process.env.NEXTAUTH_SECRET ||
-          "readapt_super_secret_jwt_key_12345";
-        const secret = new TextEncoder().encode(rawSecret.trim());
-        const { payload } = await jwtVerify(token, secret);
-        const p: any = payload;
-        if (!userEmail) {
-          userEmail = (p?.email || p?.user?.email || null) as string | null;
-        }
-        if (!userId) {
-          userId = (p?._id || p?.userId || p?.user?._id || p?.user?.userId || null) as string | null;
-        }
-      } catch {}
-    }
-  }
-  return { email: userEmail, userId };
+  const authUser = await resolveAuthUser(req);
+  return { email: authUser?.email || null, userId: authUser?.userId || null };
 }
 
 export async function GET(req: NextRequest) {

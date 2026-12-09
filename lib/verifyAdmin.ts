@@ -1,16 +1,10 @@
 // utils/adminAuth.ts
 import { NextRequest, NextResponse } from "next/server";
 import { jwtVerify, JWTPayload } from "jose";
+import { getJwtVerifySecrets } from "@/lib/userAuth";
 
 function getJwtSecrets(): string[] {
-  const raw =
-    process.env.JWT_SECRET ||
-    process.env.NEXTAUTH_SECRET ||
-    "readapt_super_secret_jwt_key_12345";
-  const clean = raw.replace(/["']/g, "").trim();
-  return Array.from(
-    new Set([clean, raw.trim(), "readapt_super_secret_jwt_key_12345"].filter(Boolean))
-  );
+  return getJwtVerifySecrets();
 }
 
 export async function verifyAdminToken(token: string | undefined) {

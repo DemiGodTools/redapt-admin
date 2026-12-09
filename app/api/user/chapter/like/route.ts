@@ -4,7 +4,7 @@ import { User } from "@/models/User.model";
 import { Chapter } from "@/models/Chapter.model";
 import { Types } from "mongoose";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
-import { checkRateLimit } from "@/lib/userAuth";
+import { checkDistributedRateLimit } from "@/lib/userAuth";
 
 interface LikeChapterBody {
   chapterId: string;
@@ -24,7 +24,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const rate = checkRateLimit(`like:${user._id.toString()}`, 40, 30_000);
+    const rate = await checkDistributedRateLimit(`like:${user._id.toString()}`, 40, 30_000);
     if (!rate.allowed) {
       return NextResponse.json(
         { success: false, message: "Too many like actions. Please slow down." },

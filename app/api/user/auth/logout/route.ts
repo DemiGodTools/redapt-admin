@@ -26,6 +26,7 @@ export async function POST(req: Request) {
             lastLogoutAt: new Date(),
             updatedAt: new Date(),
           },
+          $inc: { tokenVersion: 1 },
         }
       );
 

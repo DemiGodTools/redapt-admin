@@ -1,33 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
-import { jwtVerify } from "jose";
-import { UserJWTPayload } from "@/types/jwt";
+import { getAuthenticatedUser } from "@/lib/userAuth";
 
 export async function POST(req: NextRequest) {
   try {
-    await connectMongo();
-
-    let userEmail = req.headers.get("x-user-email");
-    if (!userEmail) {
-      const authHeader = req.headers.get("Authorization") || req.headers.get("authorization");
-      if (authHeader?.startsWith("Bearer ")) {
-        const token = authHeader.split(" ")[1];
-        try {
-          const rawSecret =
-            process.env.JWT_SECRET ||
-            process.env.NEXTAUTH_SECRET ||
-            "readapt_super_secret_jwt_key_12345";
-          const secret = new TextEncoder().encode(rawSecret);
-          const { payload } = await jwtVerify<UserJWTPayload>(token, secret);
-          if (payload?.email) {
-            userEmail = payload.email;
-          }
-        } catch (e) {
-          console.warn("Direct JWT verify in route failed:", e);
-        }
-      }
-    }
+    const authUser = await getAuthenticatedUser(req);
+    const userEmail = authUser?.email || null;
 
     if (!userEmail) {
       return NextResponse.json(
@@ -35,6 +14,8 @@ export async function POST(req: NextRequest) {
         { status: 401 },
       );
     }
+
+    await connectMongo();
 
     const body = await req.json();
     const image = body?.image;

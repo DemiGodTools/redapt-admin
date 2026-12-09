@@ -57,27 +57,41 @@ export async function ensureUserReferralCode(userDoc: any): Promise<string> {
     return userDoc.referralCode.toUpperCase().trim();
   }
 
-  let code = "";
-  let isUnique = false;
-  let attempts = 0;
-
-  while (!isUnique && attempts < 10) {
-    attempts++;
-    code = generateCandidateReferralCode(userDoc);
-    if (attempts > 1) {
-      code = `${code.slice(0, 8)}${attempts}`;
+  // Generate up to 5 candidate codes and check uniqueness in a single DB query
+  const candidates: string[] = [];
+  const baseCandidate = generateCandidateReferralCode(userDoc);
+  candidates.push(baseCandidate);
+  for (let i = 2; i <= 5; i++) {
+    let suffix = "";
+    for (let j = 0; j < 2; j++) {
+      suffix += ALPHANUMERIC_SAFE[Math.floor(Math.random() * ALPHANUMERIC_SAFE.length)];
     }
-    const existing = await User.findOne({ referralCode: code }).select("_id").lean();
-    if (!existing) {
-      isUnique = true;
-    }
+    candidates.push(`${baseCandidate.slice(0, 8)}${suffix}`);
   }
 
-  if (!isUnique) {
+  const existingDocs = await User.find({ referralCode: { $in: candidates } })
+    .select("referralCode")
+    .lean();
+  const takenSet = new Set(
+    existingDocs.map((d: any) => String(d.referralCode || "").toUpperCase())
+  );
+
+  let code = candidates.find((c) => !takenSet.has(c)) || "";
+  if (!code) {
     code = `RD${Date.now().toString(36).toUpperCase().slice(-5)}`;
   }
 
   userDoc.referralCode = code;
-  await User.updateOne({ _id: userDoc._id }, { $set: { referralCode: code } });
+  try {
+    await User.updateOne({ _id: userDoc._id }, { $set: { referralCode: code } });
+  } catch (err: any) {
+    if (err?.code === 11000) {
+      code = `RD${Date.now().toString(36).toUpperCase().slice(-6)}`;
+      userDoc.referralCode = code;
+      await User.updateOne({ _id: userDoc._id }, { $set: { referralCode: code } });
+    } else {
+      throw err;
+    }
+  }
   return code;
 }

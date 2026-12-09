@@ -22,7 +22,7 @@ function formatPreviewRemaining(targetIso: string | null): string {
   const pad = (n: number) => String(n).padStart(2, "0");
 
   if (days > 0) {
-    return `${pad(days)}d : ${pad(hours)}h : ${pad(mins)}m`;
+    return `${pad(days)}d : ${pad(hours)}h : ${pad(mins)}m : ${pad(secs)}s`;
   }
   return `${pad(hours)}h : ${pad(mins)}m : ${pad(secs)}s`;
 }

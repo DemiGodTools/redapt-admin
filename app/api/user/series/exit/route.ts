@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { Series } from "@/models/Series.model";
-import { getAuthenticatedUser } from "@/lib/userAuth";
+import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
 import { Types } from "mongoose";
 
 export async function POST(req: Request) {
@@ -35,21 +35,52 @@ export async function POST(req: Request) {
       );
     }
 
-    if (user.joinedSeries) {
-      const pullRes = await Series.updateOne(
-        { _id: user.joinedSeries, joinedBy: user._id },
-        { $pull: { joinedBy: user._id } }
+    const rate = await checkDistributedRateLimit(`series_exit:${user._id.toString()}`, 10, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { success: false, message: "Too many series exit requests. Please slow down." },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
       );
-      if (pullRes.modifiedCount > 0) {
-        await Series.updateOne(
-          { _id: user.joinedSeries, joinedCount: { $gt: 0 } },
-          { $inc: { joinedCount: -1 } }
-        );
-      }
+    }
+
+    // Atomic single-transition lock on User.joinedSeries prevents concurrent double-decrements
+    const prevUser: any = await User.findOneAndUpdate(
+      { _id: user._id, joinedSeries: { $ne: null } },
+      { $set: { joinedSeries: null } },
+      { new: false, projection: { _id: 1, joinedSeries: 1 } }
+    ).lean();
+
+    if (prevUser?.joinedSeries) {
+      const prevSeriesId = new Types.ObjectId(prevUser.joinedSeries.toString());
+      await Series.collection.updateOne(
+        { _id: prevSeriesId },
+        [
+          {
+            $set: {
+              joinedBy: {
+                $filter: {
+                  input: { $ifNull: ["$joinedBy", []] },
+                  as: "member",
+                  cond: { $ne: ["$$member", user._id] },
+                },
+              },
+            },
+          },
+          {
+            $set: {
+              joinedCount: {
+                $max: [
+                  { $subtract: [{ $ifNull: ["$joinedCount", 0] }, 1] },
+                  { $size: "$joinedBy" },
+                ],
+              },
+            },
+          },
+        ] as any
+      );
     }
 
     user.joinedSeries = null;
-    await user.save();
     return NextResponse.json({ success: true, user }, { status: 200 });
   } catch (error) {
     console.error("EXIT SERIES ERROR:", error);

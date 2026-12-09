@@ -54,6 +54,7 @@ export interface IUser {
   deletionScheduledAt?: Date | null;
   deletionToken?: string | null;
   isLoggedIn?: boolean;
+  tokenVersion?: number;
   lastLoginAt?: Date | null;
   lastLogoutAt?: Date | null;
   lastActiveAt?: Date | null;

@@ -53,6 +53,16 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    if (
+      typeof authUser?.tokenVersion === "number" &&
+      (user.tokenVersion ?? 0) !== authUser.tokenVersion
+    ) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized: session revoked" },
+        { status: 401 }
+      );
+    }
+
     // Keep streak data strictly validated & rolled over
     const streakModified = validateAndRollStreak(user);
 

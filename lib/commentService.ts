@@ -4,7 +4,7 @@ import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Comment } from "@/models/Comment.model";
 import { Question } from "@/models/Question.model";
-import { checkRateLimit } from "@/lib/userAuth";
+import { checkDistributedRateLimit } from "@/lib/userAuth";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 import {
   COMMENT_USER_PROJECTION,
@@ -250,7 +250,7 @@ export async function handlePostComment(req: Request) {
       );
     }
 
-    const rate = checkRateLimit(`comment:${user._id.toString()}`, 12, 30_000);
+    const rate = await checkDistributedRateLimit(`comment:${user._id.toString()}`, 12, 30_000);
     if (!rate.allowed) {
       return NextResponse.json(
         {
@@ -414,7 +414,7 @@ export async function handleDeleteComment(req: NextRequest) {
       );
     }
 
-    const rate = checkRateLimit(`comment_del:${user._id.toString()}`, 20, 60_000);
+    const rate = await checkDistributedRateLimit(`comment_del:${user._id.toString()}`, 20, 60_000);
     if (!rate.allowed) {
       return NextResponse.json(
         { success: false, message: "Too many delete requests. Please slow down." },

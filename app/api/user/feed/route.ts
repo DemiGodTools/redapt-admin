@@ -9,7 +9,11 @@ import { Series } from "@/models/Series.model";
 import { Thought } from "@/models/Thought.model";
 import { Banner } from "@/models/Banner.model";
 import { IS_EARLY_ACCESS_FREE } from "@/lib/verifyUserEntitlement";
-import { getAuthenticatedUser } from "@/lib/userAuth";
+import {
+  checkDistributedRateLimit,
+  getAuthenticatedUser,
+  getClientIp,
+} from "@/lib/userAuth";
 
 // Lightweight 2-minute in-memory cache for shared non-user-specific catalog data
 // Keeps warm Vercel lambdas fast (~1ms) while keeping user likes/profile 100% live
@@ -19,33 +23,82 @@ let sharedFeedCache: {
   customBanners: any[];
   expiresAt: number;
 } | null = null;
+let sharedFeedInFlight: Promise<{
+  series: any[];
+  thought: any;
+  customBanners: any[];
+  expiresAt: number;
+}> | null = null;
+
+function normalizeChapterStatsForFeed(ch: any) {
+  if (!ch || typeof ch !== "object") return ch;
+  const legacyCommentCount = Array.isArray(ch.comments) ? ch.comments.length : 0;
+  const legacyQnaCount = Array.isArray(ch.qnaComments) ? ch.qnaComments.length : 0;
+  const commentsCount = Math.max(Number(ch.commentsCount) || 0, legacyCommentCount);
+  const qnaCommentsCount = Math.max(Number(ch.qnaCommentsCount) || 0, legacyQnaCount);
+  return {
+    ...ch,
+    likes: Math.max(0, Number(ch.likes) || 0),
+    commentsCount,
+    qnaCommentsCount,
+    comments: commentsCount,
+    qnaComments: qnaCommentsCount,
+  };
+}
 
 async function getSharedFeedCatalog() {
   const now = Date.now();
   if (sharedFeedCache && sharedFeedCache.expiresAt > now) {
     return sharedFeedCache;
   }
-  const [series, thought, customBanners] = await Promise.all([
-    Series.find({})
-      .select(
-        "title description joinedBy chapters for cover category subCategory type author recommendationBookId recommendationText"
-      )
-      .lean(),
-    Thought.findOne({}).sort({ updatedAt: -1 }).lean(),
-    Banner.find({ isActive: true })
-      .sort({ order: 1, createdAt: -1 })
-      .populate("series")
-      .populate("chapter")
-      .lean()
-      .catch(() => [] as any[]),
-  ]);
-  sharedFeedCache = {
-    series,
-    thought,
-    customBanners,
-    expiresAt: now + 15_000, // 15 seconds
-  };
-  return sharedFeedCache;
+  if (sharedFeedInFlight) {
+    return sharedFeedInFlight;
+  }
+
+  sharedFeedInFlight = (async () => {
+    const [rawSeries, thought, customBanners] = await Promise.all([
+      Series.find({})
+        .select(
+          "title description joinedBy joinedCount chapters for cover category subCategory type author recommendationBookId recommendationText"
+        )
+        .lean(),
+      Thought.findOne({}).sort({ updatedAt: -1 }).lean(),
+      Banner.find({ isActive: true })
+        .sort({ order: 1, createdAt: -1 })
+        .populate("series")
+        .populate("chapter")
+        .lean()
+        .catch(() => [] as any[]),
+    ]);
+
+    const series = rawSeries.map((s: any) => {
+      const legacyJoinedLen = Array.isArray(s?.joinedBy) ? s.joinedBy.length : 0;
+      const joinedCount = Math.max(Number(s?.joinedCount) || 0, legacyJoinedLen);
+      const chapterCount = Array.isArray(s?.chapters)
+        ? s.chapters.filter(
+            (ch: any) => ch?.contentModel === "Chapter" || (!ch?.contentModel && ch?.content)
+          ).length
+        : 0;
+      return {
+        ...s,
+        joinedCount,
+        chapterCount,
+      };
+    });
+
+    const fresh = {
+      series,
+      thought,
+      customBanners,
+      expiresAt: Date.now() + 15_000, // 15 seconds
+    };
+    sharedFeedCache = fresh;
+    return fresh;
+  })().finally(() => {
+    sharedFeedInFlight = null;
+  });
+
+  return sharedFeedInFlight;
 }
 
 export async function GET(req: NextRequest) {
@@ -54,6 +107,14 @@ export async function GET(req: NextRequest) {
 
     const authUser = await getAuthenticatedUser(req);
     const email = authUser?.email || null;
+    const rateKey = email ? `feed:u:${email}` : `feed:ip:${getClientIp(req)}`;
+    const rate = await checkDistributedRateLimit(rateKey, 30, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { success: false, message: "Too many feed requests. Please slow down." },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
 
     // Run live user lookup in parallel with cached shared catalog
     const [user, sharedCatalog] = await Promise.all([
@@ -301,14 +362,18 @@ export async function GET(req: NextRequest) {
           }));
         })();
 
+    const normalizedPersonalized = personalizedChapters.map(normalizeChapterStatsForFeed);
+    const normalizedTrending = trendingChapters.map(normalizeChapterStatsForFeed);
+    const normalizedAvailable = available.map(normalizeChapterStatsForFeed);
+
     const response = NextResponse.json({
       success: true,
       data: {
         banners,
-        personalized: personalizedChapters,
-        trending: trendingChapters,
+        personalized: normalizedPersonalized,
+        trending: normalizedTrending,
         series,
-        available,
+        available: normalizedAvailable,
         thought: thought || null,
       },
     });

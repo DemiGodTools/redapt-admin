@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { AnalyticsEvent } from "@/models/AnalyticsEvent.model";
+import { getAuthenticatedUser } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -27,8 +28,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const userEmail =
-      (req.headers.get("x-user-email") || "").trim().toLowerCase() || undefined;
+    const authUser = await getAuthenticatedUser(req);
+    const userEmail = authUser?.email || undefined;
     const platform = typeof body?.platform === "string" ? body.platform.slice(0, 20) : "android";
     const params =
       body?.params && typeof body.params === "object" && !Array.isArray(body.params)

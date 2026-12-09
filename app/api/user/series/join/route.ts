@@ -3,7 +3,9 @@ import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { Types } from "mongoose";
 import { Series } from "@/models/Series.model";
-import { getAuthenticatedUser } from "@/lib/userAuth";
+import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
+
+const MAX_JOINED_PREVIEW = 500;
 
 export async function POST(req: Request) {
   try {
@@ -46,36 +48,105 @@ export async function POST(req: Request) {
       );
     }
 
+    const rate = await checkDistributedRateLimit(`series_join:${user._id.toString()}`, 10, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { success: false, message: "Too many series join requests. Please slow down." },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
+
     const seriesId = new Types.ObjectId(body.seriesId);
-
-    // If user was enrolled in another series, remove them from that series
-    if (user.joinedSeries && user.joinedSeries.toString() !== seriesId.toString()) {
-      const pullRes = await Series.updateOne(
-        { _id: user.joinedSeries, joinedBy: user._id },
-        { $pull: { joinedBy: user._id } }
+    const seriesExists = await Series.exists({ _id: seriesId });
+    if (!seriesExists) {
+      return NextResponse.json(
+        { success: false, message: "Series not found" },
+        { status: 404 }
       );
-      if (pullRes.modifiedCount > 0) {
-        await Series.updateOne(
-          { _id: user.joinedSeries, joinedCount: { $gt: 0 } },
-          { $inc: { joinedCount: -1 } }
-        );
-      }
     }
 
-    const addRes = await Series.updateOne(
-      { _id: seriesId, joinedBy: { $ne: user._id } },
-      { $addToSet: { joinedBy: user._id }, $inc: { joinedCount: 1 } }
+    // Atomic single-transition lock on User.joinedSeries prevents concurrent double-increments
+    const prevUser: any = await User.findOneAndUpdate(
+      { _id: user._id, joinedSeries: { $ne: seriesId } },
+      { $set: { joinedSeries: seriesId } },
+      { new: false, projection: { _id: 1, joinedSeries: 1 } }
+    ).lean();
+
+    if (!prevUser) {
+      user.joinedSeries = seriesId;
+      return NextResponse.json({ success: true, user }, { status: 200 });
+    }
+
+    // Remove user from previous series atomically if switching series
+    if (prevUser.joinedSeries && prevUser.joinedSeries.toString() !== seriesId.toString()) {
+      const prevSeriesId = new Types.ObjectId(prevUser.joinedSeries.toString());
+      await Series.collection.updateOne(
+        { _id: prevSeriesId },
+        [
+          {
+            $set: {
+              joinedBy: {
+                $filter: {
+                  input: { $ifNull: ["$joinedBy", []] },
+                  as: "member",
+                  cond: { $ne: ["$$member", user._id] },
+                },
+              },
+            },
+          },
+          {
+            $set: {
+              joinedCount: {
+                $max: [
+                  { $subtract: [{ $ifNull: ["$joinedCount", 0] }, 1] },
+                  { $size: "$joinedBy" },
+                ],
+              },
+            },
+          },
+        ] as any
+      );
+    }
+
+    // Atomically append user to bounded joinedBy preview (-500) and increment/reconcile joinedCount
+    await Series.collection.updateOne(
+      { _id: seriesId },
+      [
+        {
+          $set: {
+            joinedBy: {
+              $slice: [
+                {
+                  $concatArrays: [
+                    {
+                      $filter: {
+                        input: { $ifNull: ["$joinedBy", []] },
+                        as: "member",
+                        cond: { $ne: ["$$member", user._id] },
+                      },
+                    },
+                    [user._id],
+                  ],
+                },
+                -MAX_JOINED_PREVIEW,
+              ],
+            },
+          },
+        },
+        {
+          $set: {
+            joinedCount: {
+              $max: [
+                { $add: [{ $ifNull: ["$joinedCount", 0] }, 1] },
+                { $size: "$joinedBy" },
+              ],
+            },
+          },
+        },
+      ] as any
     );
-    if (addRes.matchedCount === 0) {
-      // Ensure joinedBy contains user._id even if already present
-      await Series.updateOne(
-        { _id: seriesId },
-        { $addToSet: { joinedBy: user._id } }
-      );
-    }
 
     user.joinedSeries = seriesId;
-    await user.save();
     return NextResponse.json({ success: true, user }, { status: 200 });
   } catch (error) {
     console.error("JOIN SERIES ERROR:", error);

@@ -3,10 +3,12 @@ import connectMongo from "@/lib/connectMongo";
 import bcrypt from "bcryptjs";
 import { SignJWT } from "jose";
 import { TeamMember } from "@/models/TeamMember.model";
+import { getJwtSigningSecret } from "@/lib/userAuth";
 
 const generateTeamToken = async (member: any): Promise<string> => {
-  const jwtSecret = process.env.JWT_SECRET || process.env.NEXTAUTH_SECRET || "readapt_super_secret_jwt_key_12345";
-  const secret = new TextEncoder().encode(jwtSecret.trim());
+  const jwtSecret = getJwtSigningSecret();
+  const secret = new TextEncoder().encode(jwtSecret);
+
 
   return await new SignJWT({
     userId: member._id.toString(),

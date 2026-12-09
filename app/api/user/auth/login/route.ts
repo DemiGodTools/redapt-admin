@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { logActivity } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import jwt from "jsonwebtoken";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import "@/models/Chapter.model";
@@ -11,6 +12,12 @@ import { purgeExpiredDeletions } from "@/lib/accountDeletion";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { checkRateLimit, getClientIp, getJwtSigningSecret } from "@/lib/userAuth";
 import { getSystemRemoteConfig } from "@/lib/remoteConfig";
+
+const GOOGLE_JWKS = createRemoteJWKSet(
+  new URL("https://www.googleapis.com/oauth2/v3/certs")
+);
+const GOOGLE_FETCH_TIMEOUT_MS = 4500;
+const REMOTE_CONFIG_TIMEOUT_MS = 1500;
 
 interface GoogleTokenInfo {
   email?: string;
@@ -103,33 +110,59 @@ export async function POST(req: Request) {
     let name: string | undefined;
     let picture: string | undefined;
 
-    // 2. Cryptographically verify Google ID token + Audience (aud) + email_verified
+    // 2. Cryptographically verify Google ID token locally via JWKS (cached, <1ms warm),
+    // with bounded-timeout tokeninfo fallback if JWKS verification errors
     if (candidateIdToken) {
       try {
-        const googleRes = await fetch(
-          `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(candidateIdToken)}`
-        );
-        if (googleRes.ok) {
-          const data: GoogleTokenInfo = await googleRes.json();
-          const isEmailVerified =
-            data?.email_verified === true || data?.email_verified === "true";
-          const tokenAud = (data?.aud || "").trim();
-          const isAudValid = Boolean(tokenAud && allowedAudiences.has(tokenAud));
+        const { payload } = await jwtVerify(candidateIdToken, GOOGLE_JWKS, {
+          issuer: ["https://accounts.google.com", "accounts.google.com"],
+        });
+        const tokenEmail = typeof payload?.email === "string" ? payload.email : "";
+        const isEmailVerified =
+          payload?.email_verified === true || payload?.email_verified === "true";
+        const tokenAud = typeof payload?.aud === "string" ? payload.aud.trim() : "";
+        const isAudValid = Boolean(tokenAud && allowedAudiences.has(tokenAud));
 
-          if (data?.email && isEmailVerified && isAudValid) {
-            email = data.email.trim().toLowerCase();
-            name = data.name;
-            picture = data.picture;
-          } else if (data?.email && !isAudValid) {
-            console.warn("Rejected Google id_token with foreign audience:", tokenAud);
-            return NextResponse.json(
-              { success: false, message: "Unauthorized OAuth client audience" },
-              { status: 401 }
-            );
-          }
+        if (tokenEmail && isEmailVerified && isAudValid) {
+          email = tokenEmail.trim().toLowerCase();
+          name = typeof payload?.name === "string" ? payload.name : undefined;
+          picture = typeof payload?.picture === "string" ? payload.picture : undefined;
+        } else if (tokenEmail && !isAudValid) {
+          console.warn("Rejected Google id_token with foreign audience:", tokenAud);
+          return NextResponse.json(
+            { success: false, message: "Unauthorized OAuth client audience" },
+            { status: 401 }
+          );
         }
-      } catch (err) {
-        console.warn("ID token verification failed, trying fallback:", err);
+      } catch (jwksErr) {
+        console.warn("JWKS ID token verification failed, trying tokeninfo fallback:", jwksErr);
+        try {
+          const googleRes = await fetch(
+            `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(candidateIdToken)}`,
+            { signal: AbortSignal.timeout(GOOGLE_FETCH_TIMEOUT_MS) }
+          );
+          if (googleRes.ok) {
+            const data: GoogleTokenInfo = await googleRes.json();
+            const isEmailVerified =
+              data?.email_verified === true || data?.email_verified === "true";
+            const tokenAud = (data?.aud || "").trim();
+            const isAudValid = Boolean(tokenAud && allowedAudiences.has(tokenAud));
+
+            if (data?.email && isEmailVerified && isAudValid) {
+              email = data.email.trim().toLowerCase();
+              name = data.name;
+              picture = data.picture;
+            } else if (data?.email && !isAudValid) {
+              console.warn("Rejected Google id_token with foreign audience:", tokenAud);
+              return NextResponse.json(
+                { success: false, message: "Unauthorized OAuth client audience" },
+                { status: 401 }
+              );
+            }
+          }
+        } catch (err) {
+          console.warn("ID tokeninfo fallback failed:", err);
+        }
       }
     }
 
@@ -138,12 +171,14 @@ export async function POST(req: Request) {
       try {
         const [tokenInfoRes, userInfoRes] = await Promise.all([
           fetch(
-            `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(candidateAccessToken)}`
+            `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(candidateAccessToken)}`,
+            { signal: AbortSignal.timeout(GOOGLE_FETCH_TIMEOUT_MS) }
           ),
           fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
             headers: {
               Authorization: `Bearer ${candidateAccessToken}`,
             },
+            signal: AbortSignal.timeout(GOOGLE_FETCH_TIMEOUT_MS),
           }),
         ]);
 
@@ -180,13 +215,42 @@ export async function POST(req: Request) {
 
     // 4. Connect DB & Find/Create User cleanly
     await connectMongo();
-    await purgeExpiredDeletions().catch(() => {});
+    // Sweep expired deletions in the background so login latency isn't penalized
+    void purgeExpiredDeletions().catch(() => {});
 
-    let user = await User.findOne({ email });
+    // Race Remote Config with a short timeout so cold Firebase calls never stall login
+    const remoteConfigPromise = Promise.race([
+      getSystemRemoteConfig(),
+      new Promise<{ earlyReaderPhase: boolean; isEarlyBadgeLive: boolean }>((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              earlyReaderPhase: process.env.EARLY_READER_PHASE === "true",
+              isEarlyBadgeLive: process.env.EARLY_BADGE_LIVE === "true",
+            }),
+          REMOTE_CONFIG_TIMEOUT_MS
+        )
+      ),
+    ]);
+
+    let [user, remoteConfig] = await Promise.all([
+      User.findOne({ email }),
+      remoteConfigPromise,
+    ]);
+
+    // If this specific user's 48h deletion grace period already expired, purge & treat as new
+    if (
+      user &&
+      user.deletionStatus === "PENDING_DELETION" &&
+      user.deletionScheduledAt &&
+      new Date(user.deletionScheduledAt).getTime() <= Date.now()
+    ) {
+      await User.deleteOne({ _id: user._id }).catch(() => {});
+      user = null;
+    }
+
     let isNewUser = !user;
     let wasDeletionCancelled = false;
-
-    const remoteConfig = await getSystemRemoteConfig();
     const isEarlyReaderPhase = remoteConfig.earlyReaderPhase;
 
     if (!user) {
@@ -272,7 +336,7 @@ export async function POST(req: Request) {
       await user.save();
     }
 
-    // Update user login status
+    // Update user login status & relink past comments non-blockingly
     await User.collection.updateOne(
       { _id: user._id },
       {
@@ -283,22 +347,19 @@ export async function POST(req: Request) {
       }
     );
 
-    // Relink any past comments from this user's email
-    try {
-      await Comment.updateMany(
-        { userEmail: user.email },
-        {
-          $set: {
-            by: user._id,
-            userName: user.name,
-            userHandle: user.userId,
-            userImage: user.image,
-          },
-        }
-      );
-    } catch (err) {
+    void Comment.updateMany(
+      { userEmail: user.email },
+      {
+        $set: {
+          by: user._id,
+          userName: user.name,
+          userHandle: user.userId,
+          userImage: user.image,
+        },
+      }
+    ).catch((err) => {
       console.warn("Could not relink comments on login:", err);
-    }
+    });
 
     // 5. Issue internal JWT with canonical normalized secret
     const jwtSecret = getJwtSigningSecret();
@@ -338,20 +399,39 @@ export async function POST(req: Request) {
         _id: user._id,
         email: user.email,
         userId: user.userId || user._id?.toString() || "user",
+        tokenVersion: typeof user.tokenVersion === "number" ? user.tokenVersion : 0,
       },
       jwtSecret,
       { expiresIn: "30d" }
     );
 
-    const populatedUser = await User.findById(user._id)
-      .populate("likes")
-      .populate({
-        path: "recentReads.chapter",
-        populate: { path: "category" },
-      })
-      .select("-__v");
+    let userObj: any;
+    if (isNewUser) {
+      userObj = user.toObject ? user.toObject() : { ...user };
+      delete userObj.__v;
+      userObj.isLoggedIn = true;
+    } else {
+      const populatedUser = await User.findById(user._id)
+        .populate({
+          path: "likes",
+          select: "title cover type for author category series",
+          populate: { path: "series", select: "title type cover", strictPopulate: false },
+          strictPopulate: false,
+        })
+        .populate({
+          path: "recentReads.chapter",
+          select: "title cover type for author category series media duration total",
+          populate: [
+            { path: "category", select: "name", strictPopulate: false },
+            { path: "series", select: "title type cover", strictPopulate: false },
+          ],
+          strictPopulate: false,
+        })
+        .select("-__v")
+        .lean();
 
-    const userObj = (populatedUser ? populatedUser.toObject() : user.toObject ? user.toObject() : user) as any;
+      userObj = populatedUser || (user.toObject ? user.toObject() : { ...user });
+    }
     userObj.isEarlyBadgeLive = remoteConfig.isEarlyBadgeLive;
 
     return NextResponse.json({

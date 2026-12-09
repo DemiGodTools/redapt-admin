@@ -3,10 +3,12 @@ import { User } from "@/models/User.model";
 import { Question } from "@/models/Question.model";
 import { STREAK_THRESHOLD, MAX_LEVEL } from "@/lib/levels";
 import connectMongo from "@/lib/connectMongo";
+import { getAuthenticatedUser } from "@/lib/userAuth";
 
 export async function POST(req: Request) {
   try {
-const userEmail = req.headers.get("x-user-email");
+    const authUser = await getAuthenticatedUser(req);
+    const userEmail = authUser?.email || null;
 
     if (!userEmail) {
       return NextResponse.json(

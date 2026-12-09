@@ -8,7 +8,7 @@ import { AddCommentBody } from "@/types/Body";
 import { Question } from "@/models/Question.model";
 import { Chapter } from "@/models/Chapter.model";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
-import { checkRateLimit } from "@/lib/userAuth";
+import { checkDistributedRateLimit } from "@/lib/userAuth";
 import { sanitizeCommentText } from "@/lib/commentUtils";
 
 export async function POST(req: Request) {
@@ -23,7 +23,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const rate = checkRateLimit(`comment:${user._id.toString()}`, 12, 30_000);
+    const rate = await checkDistributedRateLimit(`comment:${user._id.toString()}`, 12, 30_000);
     if (!rate.allowed) {
       return NextResponse.json(
         { success: false, message: "You are posting comments too fast. Please slow down." },

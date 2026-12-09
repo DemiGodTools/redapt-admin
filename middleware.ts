@@ -20,10 +20,17 @@ export async function verifyJWT(token: string): Promise<UserJWTPayload | null> {
   if (!token || typeof token !== "string" || token.includes("undefined") || token.includes("null")) {
     return null;
   }
-  const rawSecret = process.env.JWT_SECRET || process.env.NEXTAUTH_SECRET || "readapt_super_secret_jwt_key_12345";
+  const rawSecret = process.env.JWT_SECRET || process.env.NEXTAUTH_SECRET || "";
   const cleanSecret = rawSecret.replace(/["']/g, "").trim();
 
-  for (const s of [cleanSecret, rawSecret.trim(), "readapt_super_secret_jwt_key_12345"]) {
+  const secretsToTry: string[] = [];
+  if (cleanSecret) secretsToTry.push(cleanSecret);
+  if (rawSecret.trim() && rawSecret.trim() !== cleanSecret) secretsToTry.push(rawSecret.trim());
+  if (process.env.NODE_ENV !== "production") {
+    secretsToTry.push("readapt_super_secret_jwt_key_12345");
+  }
+
+  for (const s of secretsToTry) {
     try {
       const secret = new TextEncoder().encode(s);
       const { payload } = await jwtVerify(token, secret);
@@ -161,11 +168,15 @@ export async function middleware(request: NextRequest) {
     !pathname.startsWith("/api/user/auth/login") &&
     !pathname.startsWith("/api/user/payment/confirm")
   ) {
-    let userEmail = (
-      request.headers.get("x-user-email") ||
-      request.headers.get("X-User-Email") ||
-      ""
-    ).trim().toLowerCase();
+    const allowDevHeaders = process.env.NODE_ENV !== "production";
+
+    let userEmail = allowDevHeaders
+      ? (
+          request.headers.get("x-user-email") ||
+          request.headers.get("X-User-Email") ||
+          ""
+        ).trim().toLowerCase()
+      : "";
 
     const authHeader = request.headers.get("Authorization") || request.headers.get("authorization");
     if (authHeader?.startsWith("Bearer ")) {
@@ -181,6 +192,9 @@ export async function middleware(request: NextRequest) {
     const requestHeaders = new Headers(request.headers);
     if (userEmail) {
       requestHeaders.set("x-user-email", userEmail);
+    } else {
+      requestHeaders.delete("x-user-email");
+      requestHeaders.delete("X-User-Email");
     }
 
     const isProtectedUserRoute =

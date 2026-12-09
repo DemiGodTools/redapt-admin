@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { jwtVerify } from "jose";
+import { getJwtVerifySecrets } from "@/lib/userAuth";
 
 export const ALLOWED_UPLOAD_FOLDERS = new Set([
   "media",
@@ -54,12 +55,7 @@ export async function isUploadAuthorized(req: NextRequest): Promise<boolean> {
     : cookieToken;
 
   if (candidateToken && candidateToken !== "undefined" && candidateToken !== "null") {
-    const rawSecret =
-      process.env.JWT_SECRET ||
-      process.env.NEXTAUTH_SECRET ||
-      "readapt_super_secret_jwt_key_12345";
-    const cleanSecret = rawSecret.replace(/["']/g, "").trim();
-    for (const s of [cleanSecret, rawSecret.trim(), "readapt_super_secret_jwt_key_12345"]) {
+    for (const s of getJwtVerifySecrets()) {
       try {
         const secret = new TextEncoder().encode(s);
         await jwtVerify(candidateToken, secret);
