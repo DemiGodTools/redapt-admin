@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { Types } from "mongoose";
 import { User } from "@/models/User.model";
 import { Series } from "@/models/Series.model";
 
@@ -32,20 +33,65 @@ export async function purgeExpiredDeletions(): Promise<number> {
     const expiredUsers = await User.find({
       deletionStatus: "PENDING_DELETION",
       deletionScheduledAt: { $lte: now },
-    }).select("_id email");
+    })
+      .select("_id email joinedSeries")
+      .lean();
 
     if (!expiredUsers || expiredUsers.length === 0) {
       return 0;
     }
 
-    const expiredIds = expiredUsers.map((u) => u._id);
+    const expiredIds = expiredUsers.map((u: any) => u._id);
 
-    // 1. Remove references in Series if present
+    // 1. Remove deleted users from Series.joinedBy and decrement Series.joinedCount accurately
     try {
-      await Series.updateMany(
-        { participants: { $in: expiredIds } },
-        { $pull: { participants: { $in: expiredIds } } }
-      ).catch(() => {});
+      const countsBySeries = new Map<string, number>();
+      for (const u of expiredUsers as any[]) {
+        if (u?.joinedSeries) {
+          const sid = String(u.joinedSeries);
+          countsBySeries.set(sid, (countsBySeries.get(sid) || 0) + 1);
+        }
+      }
+
+      if (countsBySeries.size > 0) {
+        await Promise.all(
+          Array.from(countsBySeries.entries()).map(([sid, decCount]) =>
+            Series.collection
+              .updateOne(
+                { _id: new Types.ObjectId(sid) },
+                [
+                  {
+                    $set: {
+                      joinedBy: {
+                        $filter: {
+                          input: { $ifNull: ["$joinedBy", []] },
+                          as: "member",
+                          cond: { $not: [{ $in: ["$$member", expiredIds] }] },
+                        },
+                      },
+                    },
+                  },
+                  {
+                    $set: {
+                      joinedCount: {
+                        $max: [
+                          0,
+                          { $subtract: [{ $ifNull: ["$joinedCount", 0] }, decCount] },
+                        ],
+                      },
+                    },
+                  },
+                ] as any
+              )
+              .catch(() => {})
+          )
+        );
+      } else {
+        await Series.updateMany(
+          { joinedBy: { $in: expiredIds } },
+          { $pull: { joinedBy: { $in: expiredIds } } }
+        ).catch(() => {});
+      }
     } catch {}
 
     // 2. Permanently delete User documents (comments remain intact)

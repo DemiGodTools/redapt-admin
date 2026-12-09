@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { Types } from "mongoose";
 import { Series } from "@/models/Series.model";
+import { User } from "@/models/User.model";
 import connectMongo from "@/lib/connectMongo";
 import { ISeriesContent } from "@/types/Series";
 import "@/models/Question.model";
@@ -19,7 +20,7 @@ export async function GET(
     // Every chapter's full document used to be populated here, including
     // lyrics/transcript/TOC/questions. Keep payload bounded: slice recent 30
     // joinedBy members for avatar/preview while computing exact joinedCount in DB.
-    const [series, countAgg]: [any, any[]] = await Promise.all([
+    const [series, liveJoinedCount]: [any, number] = await Promise.all([
       Series.findById(id)
         .select({ joinedBy: { $slice: -30 } })
         .populate({ path: "category", select: "name", strictPopulate: false })
@@ -39,20 +40,8 @@ export async function GET(
         })
         .lean(),
       Types.ObjectId.isValid(id)
-        ? Series.aggregate([
-            { $match: { _id: new Types.ObjectId(id) } },
-            {
-              $project: {
-                joinedCount: {
-                  $max: [
-                    { $ifNull: ["$joinedCount", 0] },
-                    { $size: { $ifNull: ["$joinedBy", []] } },
-                  ],
-                },
-              },
-            },
-          ])
-        : Promise.resolve([]),
+        ? User.countDocuments({ joinedSeries: new Types.ObjectId(id) })
+        : Promise.resolve(0),
     ]);
 
     if (!series) {
@@ -62,15 +51,18 @@ export async function GET(
       );
     }
 
-    const exactJoinedCount = Number(countAgg?.[0]?.joinedCount) || 0;
-    series.joinedCount = Math.max(
-      exactJoinedCount,
-      Array.isArray(series.joinedBy) ? series.joinedBy.length : 0
-    );
-
     if (Array.isArray(series.joinedBy)) {
       series.joinedBy = series.joinedBy.filter(Boolean).reverse();
     }
+
+    const exactJoinedCount = Math.max(0, Number(liveJoinedCount) || 0);
+    if (Number(series.joinedCount) !== exactJoinedCount && Types.ObjectId.isValid(id)) {
+      Series.updateOne(
+        { _id: new Types.ObjectId(id) },
+        { $set: { joinedCount: exactJoinedCount } }
+      ).catch(() => {});
+    }
+    series.joinedCount = exactJoinedCount;
 
     // 🔢 ensure items are ordered and chapters have synchronized lyrics
     if (Array.isArray(series.chapters)) {
