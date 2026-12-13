@@ -32,7 +32,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = (await req.json()) as LikeChapterBody;
+    const body = (await req.json().catch(() => null)) as LikeChapterBody | null;
 
     if (!body?.chapterId || !Types.ObjectId.isValid(body.chapterId)) {
       return NextResponse.json(
@@ -45,10 +45,24 @@ export async function POST(req: Request) {
 
     // Prefer explicit desiredLiked from idempotent clients; fall back to DB check for legacy builds
     // (userProjection in verifyUserEntitlement omits likes array to keep auth fast).
+    const [chapterExists, alreadyLiked] = await Promise.all([
+      Chapter.exists({ _id: chapterId }),
+      typeof body?.desiredLiked === "boolean"
+        ? Promise.resolve(null)
+        : User.exists({ _id: user._id, likes: chapterId }),
+    ]);
+
+    if (!chapterExists) {
+      return NextResponse.json(
+        { success: false, message: "Chapter not found" },
+        { status: 404 }
+      );
+    }
+
     const targetLiked =
       typeof body?.desiredLiked === "boolean"
         ? body.desiredLiked
-        : !(await User.exists({ _id: user._id, likes: chapterId }));
+        : !alreadyLiked;
 
     let updatedLikesCount = 0;
 
@@ -67,11 +81,8 @@ export async function POST(req: Request) {
           { new: true, projection: { likes: 1 } }
         ).lean();
         if (!updatedDoc) {
-          updatedDoc = await Chapter.findByIdAndUpdate(
-            chapterId,
-            { $set: { likes: 0 } },
-            { new: true, projection: { likes: 1 } }
-          ).lean();
+          // Likes was already 0 — read without $set: 0 so we don't clobber a concurrent +1
+          updatedDoc = await Chapter.findById(chapterId).select("likes").lean();
         }
       } else {
         updatedDoc = await Chapter.findById(chapterId).select("likes").lean();
@@ -101,7 +112,7 @@ export async function POST(req: Request) {
             ).lean()
           : await Chapter.findById(chapterId).select("likes").lean();
 
-      updatedLikesCount = Math.max(0, Number(updatedDoc?.likes) || 1);
+      updatedLikesCount = Math.max(0, Number(updatedDoc?.likes) || 0);
 
       return NextResponse.json({
         success: true,

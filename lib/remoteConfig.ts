@@ -146,7 +146,12 @@ export async function getSystemRemoteConfig(): Promise<SystemRemoteConfig> {
     const defaults = getEnvDefaults();
     try {
       const app = getFirebaseAdminApp();
-      const template = await getRemoteConfig(app).getTemplate();
+      const template = await Promise.race([
+        getRemoteConfig(app).getTemplate(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("Remote Config timeout (2500ms)")), 2500)
+        ),
+      ]);
       const params = (template.parameters || {}) as Record<string, any>;
 
       const data: SystemRemoteConfig = {

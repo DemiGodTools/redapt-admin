@@ -10,57 +10,86 @@ export async function GET() {
   try {
     await connectDB();
 
-    const [allCategories, chapters, seriesList] = await Promise.all([
+    const [allCategories, chapterCatAgg, chapterSubAgg, seriesCatAgg, seriesSubAgg] = await Promise.all([
       Category.find({}).sort({ order: 1, name: 1 }).lean(),
-      Chapter.find({}, { category: 1, subCategory: 1, type: 1 }).lean(),
-      Series.find({}, { category: 1, subCategory: 1 }).lean(),
+      Chapter.aggregate([
+        { $match: { category: { $ne: null } } },
+        {
+          $group: {
+            _id: "$category",
+            total: { $sum: 1 },
+            pdf: { $sum: { $cond: [{ $eq: ["$type", "pdf"] }, 1, 0] } },
+            audio: { $sum: { $cond: [{ $eq: ["$type", "audio"] }, 1, 0] } },
+          },
+        },
+      ]),
+      Chapter.aggregate([
+        { $match: { subCategory: { $ne: null } } },
+        {
+          $group: {
+            _id: "$subCategory",
+            total: { $sum: 1 },
+            pdf: { $sum: { $cond: [{ $eq: ["$type", "pdf"] }, 1, 0] } },
+            audio: { $sum: { $cond: [{ $eq: ["$type", "audio"] }, 1, 0] } },
+          },
+        },
+      ]),
+      Series.aggregate([
+        { $match: { category: { $ne: null } } },
+        { $group: { _id: "$category", count: { $sum: 1 } } },
+      ]),
+      Series.aggregate([
+        { $match: { subCategory: { $ne: null } } },
+        { $group: { _id: "$subCategory", count: { $sum: 1 } } },
+      ]),
     ]);
 
     // Count content per category and subcategory
     const categoryContentCount: Record<string, { total: number; pdf: number; audio: number; series: number }> = {};
     const subCategoryContentCount: Record<string, { total: number; pdf: number; audio: number; series: number }> = {};
 
-    for (const ch of chapters) {
-      if (ch.category) {
-        const catId = ch.category.toString();
-        if (!categoryContentCount[catId]) {
-          categoryContentCount[catId] = { total: 0, pdf: 0, audio: 0, series: 0 };
-        }
-        categoryContentCount[catId].total += 1;
-        if (ch.type === "pdf") categoryContentCount[catId].pdf += 1;
-        if (ch.type === "audio") categoryContentCount[catId].audio += 1;
-      }
-
-      if (ch.subCategory) {
-        const subId = ch.subCategory.toString();
-        if (!subCategoryContentCount[subId]) {
-          subCategoryContentCount[subId] = { total: 0, pdf: 0, audio: 0, series: 0 };
-        }
-        subCategoryContentCount[subId].total += 1;
-        if (ch.type === "pdf") subCategoryContentCount[subId].pdf += 1;
-        if (ch.type === "audio") subCategoryContentCount[subId].audio += 1;
-      }
+    for (const row of chapterCatAgg as any[]) {
+      if (!row?._id) continue;
+      const catId = String(row._id);
+      categoryContentCount[catId] = {
+        total: Number(row.total) || 0,
+        pdf: Number(row.pdf) || 0,
+        audio: Number(row.audio) || 0,
+        series: 0,
+      };
     }
 
-    // Include Series in counts
-    for (const s of seriesList) {
-      if (s.category) {
-        const catId = s.category.toString();
-        if (!categoryContentCount[catId]) {
-          categoryContentCount[catId] = { total: 0, pdf: 0, audio: 0, series: 0 };
-        }
-        categoryContentCount[catId].total += 1;
-        categoryContentCount[catId].series = (categoryContentCount[catId].series || 0) + 1;
-      }
+    for (const row of chapterSubAgg as any[]) {
+      if (!row?._id) continue;
+      const subId = String(row._id);
+      subCategoryContentCount[subId] = {
+        total: Number(row.total) || 0,
+        pdf: Number(row.pdf) || 0,
+        audio: Number(row.audio) || 0,
+        series: 0,
+      };
+    }
 
-      if (s.subCategory) {
-        const subId = s.subCategory.toString();
-        if (!subCategoryContentCount[subId]) {
-          subCategoryContentCount[subId] = { total: 0, pdf: 0, audio: 0, series: 0 };
-        }
-        subCategoryContentCount[subId].total += 1;
-        subCategoryContentCount[subId].series = (subCategoryContentCount[subId].series || 0) + 1;
+    for (const row of seriesCatAgg as any[]) {
+      if (!row?._id) continue;
+      const catId = String(row._id);
+      const count = Number(row.count) || 0;
+      if (!categoryContentCount[catId]) {
+        categoryContentCount[catId] = { total: 0, pdf: 0, audio: 0, series: 0 };
       }
+      categoryContentCount[catId].total += count;
+      categoryContentCount[catId].series += count;
+    }
+
+    for (const row of seriesSubAgg as any[]) {
+      if (!row?._id) continue;
+      const subId = String(row._id);
+      const count = Number(row.count) || 0;
+      if (!subCategoryContentCount[subId]) {
+        subCategoryContentCount[subId] = { total: 0, pdf: 0, audio: 0, series: 0 };
+      }
+      subCategoryContentCount[subId].total += count;
+      subCategoryContentCount[subId].series += count;
     }
 
     const mainCategories = allCategories.filter((c: any) => !c.parentCategory);

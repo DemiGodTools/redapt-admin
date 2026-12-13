@@ -73,6 +73,7 @@ ChapterSchema.index({ questions: 1 });
 ChapterSchema.index({ isTrending: 1, series: 1, likes: -1, updatedAt: -1 });
 ChapterSchema.index({ likes: -1, updatedAt: -1 });
 ChapterSchema.index({ for: 1, updatedAt: -1 });
+ChapterSchema.index({ category: 1, updatedAt: -1 });
 ChapterSchema.index({ updatedAt: -1 });
 
 export const Chapter =

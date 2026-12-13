@@ -69,8 +69,8 @@ async function getSharedFeedCatalog() {
       Thought.findOne({}).sort({ updatedAt: -1 }).lean(),
       Banner.find({ isActive: true })
         .sort({ order: 1, createdAt: -1 })
-        .populate("series")
-        .populate("chapter")
+        .populate("series", "title cover type for author chapters category")
+        .populate("chapter", "title cover type author duration total for category")
         .lean()
         .catch(() => [] as any[]),
     ]);
@@ -100,7 +100,7 @@ async function getSharedFeedCatalog() {
       series,
       thought,
       customBanners,
-      expiresAt: Date.now() + 15_000, // 15 seconds
+      expiresAt: Date.now() + 60_000, // 60 seconds
     };
     sharedFeedCache = fresh;
     return fresh;
@@ -128,7 +128,7 @@ export async function GET(req: NextRequest) {
 
     // Run live user lookup in parallel with cached shared catalog
     const [user, sharedCatalog] = await Promise.all([
-      email ? User.findOne({ email }).lean() : Promise.resolve(null),
+      email ? User.findOne({ email }).select("likes joinedSeries subscription").lean() : Promise.resolve(null),
       getSharedFeedCatalog(),
     ]);
     const { series, thought, customBanners } = sharedCatalog;

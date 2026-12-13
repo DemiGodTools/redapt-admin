@@ -13,10 +13,13 @@ import "@/models/Series.model";
 import "@/models/Thought.model";
 import "@/models/User.model";
 
-// Fix Node.js DNS SRV timeout on Windows / ISP networks (e.g. Jio / Airtel)
-try {
-  dns.setServers(["8.8.8.8", "8.8.4.4", "1.1.1.1"]);
-} catch {}
+// Fix Node.js DNS SRV timeout on local Windows / ISP networks (e.g. Jio / Airtel),
+// while preserving Vercel's native internal DNS resolver in production serverless.
+if (!process.env.VERCEL) {
+  try {
+    dns.setServers(["8.8.8.8", "8.8.4.4", "1.1.1.1"]);
+  } catch {}
+}
 
 const MONGODB_URI = process.env.MONGODB_URI || "";
 const DIRECT_MONGODB_URI = process.env.DIRECT_MONGODB_URI || MONGODB_URI;
@@ -37,9 +40,37 @@ if (!cached) {
   cached = global.mongoose = { conn: null, promise: null };
 }
 
+let listenersAttached = false;
+
 async function connectMongo(): Promise<typeof mongoose> {
-  if (cached?.conn && mongoose.connection.readyState === 1) {
+  const readyState = mongoose.connection.readyState;
+
+  if (cached?.conn && readyState === 1) {
     return cached.conn;
+  }
+
+  // If the socket was closed/disconnected (e.g. after maxIdleTimeMS idle),
+  // clear any stale resolved promise so we actually reconnect instead of
+  // returning a disconnected mongoose instance.
+  if (readyState !== 1 && readyState !== 2) {
+    cached!.conn = null;
+    cached!.promise = null;
+  }
+
+  if (!listenersAttached) {
+    listenersAttached = true;
+    mongoose.connection.on("disconnected", () => {
+      if (cached) {
+        cached.conn = null;
+        cached.promise = null;
+      }
+    });
+    mongoose.connection.on("error", () => {
+      if (cached) {
+        cached.conn = null;
+        cached.promise = null;
+      }
+    });
   }
 
   if (!cached?.promise) {
@@ -55,7 +86,7 @@ async function connectMongo(): Promise<typeof mongoose> {
         socketTimeoutMS: 20000,
         maxPoolSize: 5,
         minPoolSize: 0,
-        maxIdleTimeMS: 30000,
+        maxIdleTimeMS: 60000,
       };
       // Prefer direct replica-set URI when configured to avoid 5s SRV DNS timeouts on serverless/ISP networks
       const primaryUri =
@@ -81,16 +112,19 @@ async function connectMongo(): Promise<typeof mongoose> {
 
     cached!.promise = connectWithOptions().catch((err) => {
       cached!.promise = null;
+      cached!.conn = null;
       throw err;
     });
   }
 
   try {
     cached!.conn = await cached!.promise;
-    console.log(`✅ MongoDB connected to staging`);
+    // Clear the resolved promise so a future disconnect triggers a fresh connect()
+    cached!.promise = null;
     return cached!.conn;
   } catch (err) {
     cached!.promise = null;
+    cached!.conn = null;
     throw err;
   }
 }

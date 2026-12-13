@@ -17,6 +17,9 @@ const CategorySchema = new Schema<ICategory>(
   { timestamps: true }
 );
 
+CategorySchema.index({ order: 1, name: 1 });
+CategorySchema.index({ parentCategory: 1, order: 1, name: 1 });
+
 // Prevent model overwrite crash
 export const Category =
   models.Category || model<ICategory>("Category", CategorySchema);
