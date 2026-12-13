@@ -58,6 +58,9 @@ export interface IUser {
   lastLoginAt?: Date | null;
   lastLogoutAt?: Date | null;
   lastActiveAt?: Date | null;
+  // Batched /sync bookkeeping (idempotency for retried batches)
+  lastSyncBatchId?: string;
+  lastSyncAt?: Date | null;
   referralCode?: string;
   referredBy?: Types.ObjectId | null;
   hasRedeemedReferral?: boolean;

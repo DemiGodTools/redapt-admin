@@ -135,10 +135,10 @@ export async function GET(
     const response = NextResponse.redirect(cdnUrl, 307);
     response.headers.set("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=60");
     return response;
-  } catch (error: any) {
+  } catch (error) {
     console.error("Media stream redirect error:", error);
     return NextResponse.json(
-      { error: error?.message || "Failed to stream media" },
+      { error: "Failed to stream media", code: "MEDIA_FAILED" },
       { status: 500 }
     );
   }

@@ -173,6 +173,9 @@ export async function GET(
     );
   } catch (err: any) {
     console.error("Get Chapter Error:", err);
-    return NextResponse.json({ success: false, message: err?.message || "Server error" }, { status: 500 });
+    return NextResponse.json(
+      { success: false, message: "Something went wrong", code: "CHAPTER_FAILED" },
+      { status: 500 }
+    );
   }
 }

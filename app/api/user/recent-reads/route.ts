@@ -54,9 +54,12 @@ export async function GET(req: NextRequest) {
     const response = NextResponse.json({ success: true, data: formatted });
     response.headers.set("Cache-Control", "private, max-age=10, stale-while-revalidate=30");
     return response;
-  } catch (error: any) {
+  } catch (error) {
     console.error("GET recent-reads error:", error);
-    return NextResponse.json({ success: false, message: error?.message }, { status: 500 });
+    return NextResponse.json(
+      { success: false, message: "Something went wrong", code: "RECENT_READS_FAILED" },
+      { status: 500 }
+    );
   }
 }
 
@@ -113,13 +116,16 @@ export async function POST(req: NextRequest) {
       readAt: new Date(),
     });
 
-    // Cap at 50 recent items
-    user.recentReads = filtered.slice(0, 50);
+    // Cap at 10 recent items so the user document stays small and fast to read
+    user.recentReads = filtered.slice(0, 10);
     await user.save();
 
     return NextResponse.json({ success: true, message: "Progress saved" });
-  } catch (error: any) {
+  } catch (error) {
     console.error("POST recent-reads error:", error);
-    return NextResponse.json({ success: false, message: error?.message }, { status: 500 });
+    return NextResponse.json(
+      { success: false, message: "Something went wrong", code: "RECENT_READS_SAVE_FAILED" },
+      { status: 500 }
+    );
   }
 }

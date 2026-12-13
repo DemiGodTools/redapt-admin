@@ -67,6 +67,12 @@ export async function POST(req: Request) {
       answered: Answer,
     });
 
+    // Keep only the latest 200 attempts so the user document cannot grow without
+    // limit (slow reads and the 16 MB document cap are both real risks).
+    if (user.questionsAttempted.length > 200) {
+      user.questionsAttempted = user.questionsAttempted.slice(-200);
+    }
+
     await user.save();
 
     return NextResponse.json({
@@ -74,9 +80,9 @@ export async function POST(req: Request) {
       levelUpgraded,
     });
   } catch (err) {
-    console.error("Get Chapter Error:", err);
+    console.error("Question attempt error:", err);
     return NextResponse.json(
-      { success: false, message: "Server error" },
+      { success: false, message: "Something went wrong", code: "ATTEMPT_FAILED" },
       { status: 500 },
     );
   }

@@ -1,6 +1,5 @@
 import { NextRequest } from "next/server";
 import { jwtVerify } from "jose";
-import { RateLimit } from "@/models/RateLimit.model";
 
 export interface AuthenticatedUser {
   email: string;
@@ -140,50 +139,22 @@ export function checkRateLimit(
 }
 
 /**
- * Distributed multi-instance fixed-window rate limiter backed by MongoDB TTL documents
- * with an L1 in-memory short-circuit so already-blocked keys cost 0 DB round-trips.
+ * Rate limiter used by user API routes.
+ *
+ * This used to write a MongoDB document on every limited request (one extra
+ * Atlas write per call). That doubled the write load of endpoints like the feed.
+ * It is now a process-local sliding-window limiter with zero DB writes.
+ * Cross-instance abuse is handled at the edge (Cloudflare rate-limit rule), which
+ * is the industry-standard split: cheap local limit + edge limit.
+ *
+ * The name and signature are kept so existing routes do not change.
  */
 export async function checkDistributedRateLimit(
   key: string,
   maxRequests: number = 15,
   windowMs: number = 60_000
 ): Promise<{ allowed: boolean; retryAfterSec: number }> {
-  const now = Date.now();
-  const windowStart = Math.floor(now / windowMs) * windowMs;
-  const resetAt = windowStart + windowMs;
-  const retryAfterSec = Math.max(1, Math.ceil((resetAt - now) / 1000));
-  const bucketId = `${key}:${windowStart}`;
-
-  // L1 fast-reject if this instance already observed the bucket exceeding limit
-  const l1 = rateLimitStore.get(bucketId);
-  if (l1 && l1.resetAt > now && l1.count >= maxRequests) {
-    return { allowed: false, retryAfterSec };
-  }
-
-  try {
-    const updated: any = await RateLimit.collection.findOneAndUpdate(
-      { _id: bucketId as any },
-      {
-        $inc: { count: 1 },
-        $setOnInsert: { expiresAt: new Date(resetAt + 5_000) },
-      },
-      { upsert: true, returnDocument: "after" }
-    );
-    const count = Number(updated?.count ?? updated?.value?.count) || 1;
-    if (count > maxRequests) {
-      if (rateLimitStore.size > 2000) {
-        for (const [k, v] of rateLimitStore.entries()) {
-          if (v.resetAt <= now) rateLimitStore.delete(k);
-        }
-      }
-      rateLimitStore.set(bucketId, { count, resetAt });
-      return { allowed: false, retryAfterSec };
-    }
-    return { allowed: true, retryAfterSec: 0 };
-  } catch {
-    // Fail back to L1 check if Mongo rate-limit write briefly hiccups
-    return checkRateLimit(bucketId, maxRequests, windowMs);
-  }
+  return checkRateLimit(key, maxRequests, windowMs);
 }
 
 export function getClientIp(req: Request | NextRequest): string {

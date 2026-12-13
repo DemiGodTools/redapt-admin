@@ -392,7 +392,7 @@ export async function GET(req: NextRequest) {
   } catch (err: any) {
     console.error("Feed error:", err);
     return NextResponse.json(
-      { success: false, message: err?.message || String(err), stack: err?.stack },
+      { success: false, message: "Something went wrong", code: "FEED_FAILED" },
       { status: 500 },
     );
   }

@@ -46,10 +46,10 @@ export async function GET(req: NextRequest) {
         lastCompletedDate: user.streakData.lastCompletedDate || "",
       },
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Streak GET error:", error);
     return NextResponse.json(
-      { success: false, message: error.message || "Failed to fetch streak" },
+      { success: false, message: "Something went wrong", code: "STREAK_FETCH_FAILED" },
       { status: 500 }
     );
   }
@@ -138,10 +138,10 @@ export async function POST(req: NextRequest) {
         lastCompletedDate: user.streakData.lastCompletedDate || "",
       },
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Streak POST error:", error);
     return NextResponse.json(
-      { success: false, message: error.message || "Failed to update streak" },
+      { success: false, message: "Something went wrong", code: "STREAK_UPDATE_FAILED" },
       { status: 500 }
     );
   }

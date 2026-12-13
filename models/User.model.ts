@@ -106,6 +106,15 @@ const UserSchema = new Schema<IUser>(
       default: null,
       index: true,
     },
+    // Batched /sync bookkeeping: used to make a retried batch idempotent.
+    lastSyncBatchId: {
+      type: String,
+      default: "",
+    },
+    lastSyncAt: {
+      type: Date,
+      default: null,
+    },
     referralCode: {
       type: String,
       unique: true,
