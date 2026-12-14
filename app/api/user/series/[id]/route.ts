@@ -1,47 +1,88 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
 import { Types } from "mongoose";
 import { Series } from "@/models/Series.model";
 import { User } from "@/models/User.model";
 import connectMongo from "@/lib/connectMongo";
 import { ISeriesContent } from "@/types/Series";
+import { checkDistributedRateLimit, getClientIp } from "@/lib/userAuth";
+import { getB2MediaUrl, resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 import "@/models/Question.model";
 import "@/models/Category.model";
 import "@/models/Chapter.model";
 import "@/models/User.model";
 
+const PREVIEW_MEMBERS_LIMIT = 5;
+
+function resolveMemberAvatar(raw?: string | null): string {
+  if (!raw || typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "null" || trimmed === "undefined") return "";
+  if (trimmed.startsWith("data:")) return trimmed;
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("/api/media/")
+  ) {
+    return resolveDirectCdnUrlIfMediaProxy(trimmed);
+  }
+  return resolveDirectCdnUrlIfMediaProxy(getB2MediaUrl(trimmed));
+}
+
 export async function GET(
-  _req: Request,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const rate = await checkDistributedRateLimit(
+      `series_detail:${getClientIp(req)}`,
+      60,
+      60_000
+    );
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { success: false, message: "Too many requests. Please slow down." },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
+
     await connectMongo();
     const { id } = await params;
 
-    // Every chapter's full document used to be populated here, including
-    // lyrics/transcript/TOC/questions. Keep payload bounded: slice recent 30
-    // joinedBy members for avatar/preview while computing exact joinedCount in DB.
-    const [series, liveJoinedCount]: [any, number] = await Promise.all([
-      Series.findById(id)
-        .select({ joinedBy: { $slice: -30 } })
+    if (!id || !Types.ObjectId.isValid(id)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid series id" },
+        { status: 400 }
+      );
+    }
+
+    const seriesObjectId = new Types.ObjectId(id);
+
+    // Fetch series (without heavy joinedBy array) + top 5 active member avatars via compound index.
+    // Trusts atomic Series.joinedCount instead of scanning User.countDocuments on every read.
+    const [series, recentMembers]: [any, any[]] = await Promise.all([
+      Series.findById(seriesObjectId)
+        .select("-joinedBy")
         .populate({ path: "category", select: "name", strictPopulate: false })
         .populate({
           path: "chapters.content",
-          select: "title cover type for author media total questions series likes comments commentsCount qnaComments qnaCommentsCount",
+          select: "title cover type for author media total questions series likes commentsCount qnaCommentsCount",
           strictPopulate: false,
         })
         .populate({
           path: "recommendationBookId",
-          select: "title cover type for author media total category series likes comments commentsCount qnaComments qnaCommentsCount",
+          select: "title cover type for author media total category series likes commentsCount qnaCommentsCount",
           strictPopulate: false,
         })
-        .populate({
-          path: "joinedBy",
-          select: "_id name userId image imageSm",
-        })
         .lean(),
-      Types.ObjectId.isValid(id)
-        ? User.countDocuments({ joinedSeries: new Types.ObjectId(id) })
-        : Promise.resolve(0),
+      User.find({
+        joinedSeries: seriesObjectId,
+        deletionStatus: { $ne: "PENDING_DELETION" },
+      })
+        .select("_id name userId imageSm image")
+        .sort({ _id: -1 })
+        .limit(PREVIEW_MEMBERS_LIMIT)
+        .lean(),
     ]);
 
     if (!series) {
@@ -51,37 +92,47 @@ export async function GET(
       );
     }
 
-    if (Array.isArray(series.joinedBy)) {
-      series.joinedBy = series.joinedBy.filter(Boolean).reverse();
-    }
+    series.joinedBy = (recentMembers || []).map((m: any) => {
+      const avatar = resolveMemberAvatar(m.imageSm || m.image);
+      return {
+        _id: String(m._id),
+        name: m.name || "Readapt Reader",
+        userId: m.userId || "",
+        imageSm: avatar,
+        image: avatar,
+      };
+    });
 
-    const exactJoinedCount = Math.max(0, Number(liveJoinedCount) || 0);
-    if (Number(series.joinedCount) !== exactJoinedCount && Types.ObjectId.isValid(id)) {
-      Series.updateOne(
-        { _id: new Types.ObjectId(id) },
-        { $set: { joinedCount: exactJoinedCount } }
-      ).catch(() => {});
-    }
-    series.joinedCount = exactJoinedCount;
+    series.joinedCount = Math.max(
+      series.joinedBy.length,
+      Number(series.joinedCount) || 0
+    );
 
-    // 🔢 ensure items are ordered and chapters have synchronized lyrics
     if (Array.isArray(series.chapters)) {
-      series.chapters.forEach((item: any) => {
-        if (item?.content && typeof item.content === "object") {
-          const lyricsVal = item.content.lyrics || item.content.transcript || "";
-          item.content.lyrics = lyricsVal;
-          item.content.transcript = lyricsVal;
-        }
-      });
       series.items = (series.chapters as ISeriesContent[]).sort(
         (a, b) => a.order - b.order
       );
     }
 
-    return NextResponse.json({
+    const payload = {
       success: true,
       data: series,
-    });
+    };
+
+    const jsonBody = JSON.stringify(payload);
+    const etag = `"${crypto.createHash("sha1").update(jsonBody).digest("hex").slice(0, 16)}"`;
+    const commonHeaders = {
+      "Content-Type": "application/json; charset=utf-8",
+      ETag: etag,
+      "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120",
+    };
+
+    const clientEtag = req.headers.get("if-none-match");
+    if (clientEtag && clientEtag === etag) {
+      return new NextResponse(null, { status: 304, headers: commonHeaders });
+    }
+
+    return new NextResponse(jsonBody, { status: 200, headers: commonHeaders });
   } catch (err) {
     console.error("Get Series Error:", err);
     return NextResponse.json(

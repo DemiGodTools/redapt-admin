@@ -13,6 +13,7 @@ export async function GET() {
   try {
     await connectMongo();
     const series = await Series.find({})
+      .select("-joinedBy")
       .populate("category", "name")
       .populate("subCategory", "name")
       .populate("recommendationBookId", "title cover media")
@@ -25,7 +26,7 @@ export async function GET() {
 
     return NextResponse.json(
       { success: true, data: series },
-      { headers: { "Cache-Control": "no-store, max-age=0, must-revalidate" } }
+      { headers: { "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120" } }
     );
   } catch (error: any) {
     return NextResponse.json(

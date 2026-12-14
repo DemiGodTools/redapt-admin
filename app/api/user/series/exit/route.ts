@@ -20,12 +20,12 @@ export async function POST(req: Request) {
 
     await connectMongo();
 
-    let user = null;
+    let user: { _id: Types.ObjectId; joinedSeries?: Types.ObjectId | null } | null = null;
     if (userEmail) {
-      user = await User.findOne({ email: userEmail });
+      user = await User.findOne({ email: userEmail }).select("_id joinedSeries").lean() as any;
     }
     if (!user && userIdFromToken && Types.ObjectId.isValid(userIdFromToken)) {
-      user = await User.findById(userIdFromToken);
+      user = await User.findById(userIdFromToken).select("_id joinedSeries").lean() as any;
     }
 
     if (!user) {
@@ -50,38 +50,34 @@ export async function POST(req: Request) {
       { new: false, projection: { _id: 1, joinedSeries: 1 } }
     ).lean();
 
+    let updatedJoinedCount: number | null = null;
     if (prevUser?.joinedSeries) {
       const prevSeriesId = new Types.ObjectId(prevUser.joinedSeries.toString());
-      await Series.collection.updateOne(
+      const updatedPrev: any = await Series.collection.findOneAndUpdate(
         { _id: prevSeriesId },
         [
           {
             $set: {
-              joinedBy: {
-                $filter: {
-                  input: { $ifNull: ["$joinedBy", []] },
-                  as: "member",
-                  cond: { $ne: ["$$member", user._id] },
-                },
-              },
-            },
-          },
-          {
-            $set: {
               joinedCount: {
-                $max: [
-                  { $subtract: [{ $ifNull: ["$joinedCount", 0] }, 1] },
-                  { $size: "$joinedBy" },
-                ],
+                $max: [0, { $subtract: [{ $ifNull: ["$joinedCount", 0] }, 1] }],
               },
             },
           },
-        ] as any
+        ] as any,
+        { returnDocument: "after", projection: { joinedCount: 1 } }
       );
+      updatedJoinedCount = Math.max(0, Number(updatedPrev?.joinedCount) || 0);
     }
 
-    user.joinedSeries = null;
-    return NextResponse.json({ success: true, user }, { status: 200 });
+    return NextResponse.json(
+      {
+        success: true,
+        joinedSeries: null,
+        joinedCount: updatedJoinedCount,
+        user: { _id: user._id, joinedSeries: null },
+      },
+      { status: 200 }
+    );
   } catch (error) {
     console.error("EXIT SERIES ERROR:", error);
     return NextResponse.json(

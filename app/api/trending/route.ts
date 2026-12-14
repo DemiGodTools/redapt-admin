@@ -3,7 +3,6 @@ import crypto from "crypto";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Series } from "@/models/Series.model";
-import { User } from "@/models/User.model";
 import "@/models/Category.model";
 
 export const dynamic = "force-dynamic";
@@ -28,9 +27,8 @@ function toPositiveInt(val: unknown): number {
 async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
   await connectMongo();
 
-  // Compute live joinedCount from indexed User.joinedSeries so deleted/ghost IDs
-  // in Series.joinedBy never inflate counts.
-  const [seriesAgg, liveJoinedAgg, rawTrending] = await Promise.all([
+  // Trust atomic Series.joinedCount instead of scanning User.joinedSeries on every cache refresh.
+  const [seriesAgg, rawTrending] = await Promise.all([
     Series.aggregate([
       {
         $project: {
@@ -66,10 +64,6 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
         },
       },
     ]),
-    User.aggregate([
-      { $match: { joinedSeries: { $ne: null } } },
-      { $group: { _id: "$joinedSeries", count: { $sum: 1 } } },
-    ]),
     Chapter.find({
       isTrending: true,
       $or: [{ series: null }, { series: { $exists: false } }],
@@ -83,27 +77,8 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
       .lean(),
   ]);
 
-  const liveJoinedMap = new Map<string, number>();
-  for (const row of liveJoinedAgg as any[]) {
-    if (row?._id) {
-      liveJoinedMap.set(String(row._id), toPositiveInt(row.count));
-    }
-  }
-
-  // Self-heal any drifted Series.joinedCount in the background
-  const healOps: any[] = [];
   const seriesChapterIds = new Set<string>();
   const seriesWithLiveCounts = (seriesAgg as any[]).map((s) => {
-    const idStr = String(s._id);
-    const liveJoined = liveJoinedMap.get(idStr) ?? 0;
-    if (toPositiveInt(s.joinedCount) !== liveJoined) {
-      healOps.push({
-        updateOne: {
-          filter: { _id: s._id },
-          update: { $set: { joinedCount: liveJoined } },
-        },
-      });
-    }
     if (Array.isArray(s?.chapterIds)) {
       for (const chId of s.chapterIds) {
         if (chId) seriesChapterIds.add(String(chId));
@@ -111,13 +86,9 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
     }
     return {
       ...s,
-      joinedCount: liveJoined,
+      joinedCount: toPositiveInt(s.joinedCount),
     };
   });
-
-  if (healOps.length > 0) {
-    Series.bulkWrite(healOps, { ordered: false }).catch(() => {});
-  }
 
   const topSeries = seriesWithLiveCounts
     .filter((s) => toPositiveInt(s?.joinedCount) > 0)

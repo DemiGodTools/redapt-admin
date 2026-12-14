@@ -153,6 +153,7 @@ const UserSchema = new Schema<IUser>(
 // Compound and analytics indexes
 UserSchema.index({ createdAt: -1 });
 UserSchema.index({ deletionStatus: 1, deletionScheduledAt: 1 });
+UserSchema.index({ joinedSeries: 1, _id: -1 });
 
 export const User =
   models.User || model<IUser>("User", UserSchema);

@@ -5,8 +5,6 @@ import { Types } from "mongoose";
 import { Series } from "@/models/Series.model";
 import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
 
-const MAX_JOINED_PREVIEW = 500;
-
 export async function POST(req: Request) {
   try {
     const authUser = await getAuthenticatedUser(req);
@@ -20,7 +18,14 @@ export async function POST(req: Request) {
       );
     }
 
-    await connectMongo();
+    const rateKey = `series_join:${userIdFromToken || userEmail}`;
+    const rate = await checkDistributedRateLimit(rateKey, 10, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { success: false, message: "Too many series join requests. Please slow down." },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
 
     const body = (await req.json()) as {
       seriesId: string;
@@ -33,12 +38,23 @@ export async function POST(req: Request) {
       );
     }
 
-    let user = null;
-    if (userEmail) {
-      user = await User.findOne({ email: userEmail });
-    }
-    if (!user && userIdFromToken && Types.ObjectId.isValid(userIdFromToken)) {
-      user = await User.findById(userIdFromToken);
+    await connectMongo();
+
+    const seriesId = new Types.ObjectId(body.seriesId);
+    const hasValidTokenUserId = Boolean(userIdFromToken && Types.ObjectId.isValid(userIdFromToken));
+
+    const [primaryUser, seriesDoc]: [any, any] = await Promise.all([
+      hasValidTokenUserId
+        ? User.findById(userIdFromToken).select("_id joinedSeries").lean()
+        : userEmail
+        ? User.findOne({ email: userEmail }).select("_id joinedSeries").lean()
+        : Promise.resolve(null),
+      Series.findById(seriesId).select("_id joinedCount").lean(),
+    ]);
+
+    let user: { _id: Types.ObjectId; joinedSeries?: Types.ObjectId | null } | null = primaryUser;
+    if (!user && hasValidTokenUserId && userEmail) {
+      user = await User.findOne({ email: userEmail }).select("_id joinedSeries").lean() as any;
     }
 
     if (!user) {
@@ -48,17 +64,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const rate = await checkDistributedRateLimit(`series_join:${user._id.toString()}`, 10, 60_000);
-    if (!rate.allowed) {
-      return NextResponse.json(
-        { success: false, message: "Too many series join requests. Please slow down." },
-        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
-      );
-    }
-
-    const seriesId = new Types.ObjectId(body.seriesId);
-    const seriesExists = await Series.exists({ _id: seriesId });
-    if (!seriesExists) {
+    if (!seriesDoc) {
       return NextResponse.json(
         { success: false, message: "Series not found" },
         { status: 404 }
@@ -73,81 +79,68 @@ export async function POST(req: Request) {
     ).lean();
 
     if (!prevUser) {
-      user.joinedSeries = seriesId;
-      return NextResponse.json({ success: true, user }, { status: 200 });
-    }
-
-    // Remove user from previous series atomically if switching series
-    if (prevUser.joinedSeries && prevUser.joinedSeries.toString() !== seriesId.toString()) {
-      const prevSeriesId = new Types.ObjectId(prevUser.joinedSeries.toString());
-      await Series.collection.updateOne(
-        { _id: prevSeriesId },
-        [
-          {
-            $set: {
-              joinedBy: {
-                $filter: {
-                  input: { $ifNull: ["$joinedBy", []] },
-                  as: "member",
-                  cond: { $ne: ["$$member", user._id] },
-                },
-              },
-            },
-          },
-          {
-            $set: {
-              joinedCount: {
-                $max: [
-                  { $subtract: [{ $ifNull: ["$joinedCount", 0] }, 1] },
-                  { $size: "$joinedBy" },
-                ],
-              },
-            },
-          },
-        ] as any
+      const currentCount = Math.max(0, Number(seriesDoc.joinedCount) || 0);
+      return NextResponse.json(
+        {
+          success: true,
+          joinedSeries: seriesId,
+          joinedCount: currentCount,
+          user: { _id: user._id, joinedSeries: seriesId },
+        },
+        { status: 200 }
       );
     }
 
-    // Atomically append user to bounded joinedBy preview (-500) and increment/reconcile joinedCount
-    await Series.collection.updateOne(
+    // Atomically decrement previous series count (if switching) and increment target series count
+    // without rewriting bounded joinedBy arrays on every join.
+    const updatePromises: Promise<any>[] = [];
+
+    if (prevUser.joinedSeries && prevUser.joinedSeries.toString() !== seriesId.toString()) {
+      const prevSeriesId = new Types.ObjectId(prevUser.joinedSeries.toString());
+      updatePromises.push(
+        Series.collection.updateOne(
+          { _id: prevSeriesId },
+          [
+            {
+              $set: {
+                joinedCount: {
+                  $max: [0, { $subtract: [{ $ifNull: ["$joinedCount", 0] }, 1] }],
+                },
+              },
+            },
+          ] as any
+        )
+      );
+    }
+
+    const incrementPromise = Series.collection.findOneAndUpdate(
       { _id: seriesId },
       [
         {
           $set: {
-            joinedBy: {
-              $slice: [
-                {
-                  $concatArrays: [
-                    {
-                      $filter: {
-                        input: { $ifNull: ["$joinedBy", []] },
-                        as: "member",
-                        cond: { $ne: ["$$member", user._id] },
-                      },
-                    },
-                    [user._id],
-                  ],
-                },
-                -MAX_JOINED_PREVIEW,
-              ],
-            },
-          },
-        },
-        {
-          $set: {
             joinedCount: {
-              $max: [
-                { $add: [{ $ifNull: ["$joinedCount", 0] }, 1] },
-                { $size: "$joinedBy" },
-              ],
+              $add: [{ $ifNull: ["$joinedCount", 0] }, 1],
             },
           },
         },
-      ] as any
+      ] as any,
+      { returnDocument: "after", projection: { joinedCount: 1 } }
     );
+    updatePromises.push(incrementPromise);
 
-    user.joinedSeries = seriesId;
-    return NextResponse.json({ success: true, user }, { status: 200 });
+    await Promise.all(updatePromises);
+    const updatedTarget: any = await incrementPromise;
+    const newJoinedCount = Math.max(0, Number(updatedTarget?.joinedCount) || 1);
+
+    return NextResponse.json(
+      {
+        success: true,
+        joinedSeries: seriesId,
+        joinedCount: newJoinedCount,
+        user: { _id: user._id, joinedSeries: seriesId },
+      },
+      { status: 200 }
+    );
   } catch (error) {
     console.error("JOIN SERIES ERROR:", error);
     return NextResponse.json(

@@ -49,6 +49,7 @@ export async function GET(
       type === "pdf" || type === "audio"
         ? Promise.resolve([])
         : Series.find(baseFilter)
+            .select("-joinedBy")
             .sort({ createdAt: -1 })
             .lean(),
     ]);
@@ -67,11 +68,14 @@ export async function GET(
 
     const combined = [...formattedSeries, ...formattedStandalones];
 
-    return NextResponse.json({
-      success: true,
-      count: combined.length,
-      data: combined,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        count: combined.length,
+        data: combined,
+      },
+      { headers: { "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120" } }
+    );
   } catch (error: any) {
     return NextResponse.json(
       { success: false, message: error.message },

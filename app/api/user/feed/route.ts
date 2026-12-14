@@ -56,16 +56,12 @@ async function getSharedFeedCatalog() {
   }
 
   sharedFeedInFlight = (async () => {
-    const [rawSeries, liveJoinedAgg, thought, customBanners] = await Promise.all([
+    const [rawSeries, thought, customBanners] = await Promise.all([
       Series.find({})
         .select(
-          "title description joinedBy joinedCount chapters for cover category subCategory type author recommendationBookId recommendationText"
+          "title description joinedCount chapters for cover category subCategory type author recommendationBookId recommendationText"
         )
         .lean(),
-      User.aggregate([
-        { $match: { joinedSeries: { $ne: null } } },
-        { $group: { _id: "$joinedSeries", count: { $sum: 1 } } },
-      ]),
       Thought.findOne({}).sort({ updatedAt: -1 }).lean(),
       Banner.find({ isActive: true })
         .sort({ order: 1, createdAt: -1 })
@@ -75,15 +71,8 @@ async function getSharedFeedCatalog() {
         .catch(() => [] as any[]),
     ]);
 
-    const liveJoinedMap = new Map<string, number>();
-    for (const row of liveJoinedAgg as any[]) {
-      if (row?._id) {
-        liveJoinedMap.set(String(row._id), Math.max(0, Number(row.count) || 0));
-      }
-    }
-
     const series = rawSeries.map((s: any) => {
-      const joinedCount = liveJoinedMap.get(String(s._id)) ?? 0;
+      const joinedCount = Math.max(0, Number(s?.joinedCount) || 0);
       const chapterCount = Array.isArray(s?.chapters)
         ? s.chapters.filter(
             (ch: any) => ch?.contentModel === "Chapter" || (!ch?.contentModel && ch?.content)
