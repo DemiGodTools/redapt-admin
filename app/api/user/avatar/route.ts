@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
-import { uploadBufferToB2 } from "@/lib/b2";
+import { resolveDirectCdnUrlIfMediaProxy, uploadBufferToB2 } from "@/lib/b2";
 import { User } from "@/models/User.model";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 
@@ -84,7 +84,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const uploads: Array<{ column: string; url: string }> = [];
+    const prepared: Array<{
+      column: string;
+      suffix: string;
+      buffer: Buffer;
+      mime: "image/jpeg" | "image/png" | "image/webp";
+      extension: string;
+    }> = [];
 
     for (const variant of VARIANTS) {
       const file = formData.get(variant.field);
@@ -113,22 +119,38 @@ export async function POST(req: NextRequest) {
       }
 
       const extension = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
-      const { url } = await uploadBufferToB2(
+      prepared.push({
+        column: variant.column,
+        suffix: variant.suffix,
         buffer,
-        `avatar-${String(user._id)}-${variant.suffix}-${Date.now()}.${extension}`,
         mime,
-        "profiles"
-      );
-
-      uploads.push({ column: variant.column, url });
+        extension,
+      });
     }
 
-    if (uploads.length === 0) {
+    if (prepared.length === 0) {
       return NextResponse.json(
         { success: false, message: "No image was uploaded" },
         { status: 400 }
       );
     }
+
+    const ts = Date.now();
+    const userIdStr = String(user._id);
+    const uploads = await Promise.all(
+      prepared.map(async (item) => {
+        const { url } = await uploadBufferToB2(
+          item.buffer,
+          `avatar-${userIdStr}-${item.suffix}-${ts}.${item.extension}`,
+          item.mime,
+          "profiles"
+        );
+        return {
+          column: item.column,
+          url: resolveDirectCdnUrlIfMediaProxy(url),
+        };
+      })
+    );
 
     const setFields: Record<string, string> = {};
     for (const upload of uploads) setFields[upload.column] = upload.url;

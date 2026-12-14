@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { getAuthenticatedUser } from "@/lib/userAuth";
+import { resolveDirectCdnUrlIfMediaProxy, uploadBufferToB2 } from "@/lib/b2";
+
+const PROFILE_FIELDS =
+  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
 
 export async function POST(req: NextRequest) {
   try {
@@ -34,11 +38,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let finalUrl = image;
+    const match = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (match) {
+      try {
+        const mime = match[1].toLowerCase();
+        const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+        const buffer = Buffer.from(match[2], "base64");
+        const { url } = await uploadBufferToB2(
+          buffer,
+          `avatar-direct-${Date.now()}.${ext}`,
+          mime,
+          "profiles"
+        );
+        finalUrl = resolveDirectCdnUrlIfMediaProxy(url);
+      } catch {
+        // Fallback to storing data URI if B2 upload fails
+      }
+    }
+
     const user = await User.findOneAndUpdate(
       { email: userEmail },
-      { $set: { image, updatedAt: new Date() } },
+      {
+        $set: {
+          image: finalUrl,
+          imageMd: finalUrl,
+          imageSm: finalUrl,
+          updatedAt: new Date(),
+        },
+      },
       { new: true },
-    );
+    )
+      .select(PROFILE_FIELDS)
+      .lean();
 
     if (!user) {
       return NextResponse.json(
@@ -49,7 +81,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      url: image,
+      url: finalUrl,
+      urls: { image: finalUrl, imageMd: finalUrl, imageSm: finalUrl },
       user,
     });
   } catch (error) {
