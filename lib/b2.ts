@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { S3Client, PutObjectCommand, GetObjectCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, ListObjectsV2Command, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 const rawEndpoint = process.env.B2_ENDPOINT || "s3.eu-central-003.backblazeb2.com";
@@ -228,4 +228,56 @@ export async function uploadBufferToB2(
     url: getB2MediaUrl(key),
     key,
   };
+}
+
+/**
+ * Extracts a B2 object key from a CDN URL, /api/media/ proxy URL, or raw key.
+ */
+export function extractB2KeyFromUrl(urlOrKey?: string | null): string | null {
+  if (!urlOrKey || typeof urlOrKey !== "string") return null;
+  const trimmed = urlOrKey.trim();
+  if (!trimmed || trimmed.startsWith("data:")) return null;
+
+  let path = trimmed;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    try {
+      path = new URL(trimmed).pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  path = path.split("?")[0].replace(/^\/+/, "");
+  if (path.startsWith("api/media/")) {
+    path = path.slice("api/media/".length);
+  }
+  return path || null;
+}
+
+/**
+ * Best-effort background deletion of replaced avatar objects in B2.
+ * Scoped strictly to `profiles/` keys so unrelated media can never be touched.
+ */
+export async function deleteOldAvatarObjects(
+  oldUrls: Array<string | null | undefined>,
+  keepUrls: Array<string | null | undefined> = []
+): Promise<void> {
+  const keepKeys = new Set(
+    keepUrls.map(extractB2KeyFromUrl).filter((k): k is string => Boolean(k))
+  );
+  const keysToDelete = Array.from(
+    new Set(
+      oldUrls
+        .map(extractB2KeyFromUrl)
+        .filter((k): k is string => Boolean(k))
+        .filter((k) => k.startsWith("profiles/") && !keepKeys.has(k))
+    )
+  );
+  if (keysToDelete.length === 0) return;
+
+  await Promise.allSettled(
+    keysToDelete.map((Key) =>
+      b2Client.send(new DeleteObjectCommand({ Bucket: B2_BUCKET, Key }))
+    )
+  );
 }

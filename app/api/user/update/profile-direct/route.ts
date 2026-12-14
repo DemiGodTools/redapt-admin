@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { getAuthenticatedUser } from "@/lib/userAuth";
-import { resolveDirectCdnUrlIfMediaProxy, uploadBufferToB2 } from "@/lib/b2";
+import { deleteOldAvatarObjects, resolveDirectCdnUrlIfMediaProxy, uploadBufferToB2 } from "@/lib/b2";
 
 const PROFILE_FIELDS =
   "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const user = await User.findOneAndUpdate(
+    const prevUser: any = await User.findOneAndUpdate(
       { email: userEmail },
       {
         $set: {
@@ -67,17 +67,24 @@ export async function POST(req: NextRequest) {
           updatedAt: new Date(),
         },
       },
-      { new: true },
+      { new: false },
     )
-      .select(PROFILE_FIELDS)
+      .select("_id image imageMd imageSm")
       .lean();
 
-    if (!user) {
+    if (!prevUser) {
       return NextResponse.json(
         { success: false, message: "User not found" },
         { status: 404 },
       );
     }
+
+    const user = await User.findById(prevUser._id).select(PROFILE_FIELDS).lean();
+
+    deleteOldAvatarObjects(
+      [prevUser.image, prevUser.imageMd, prevUser.imageSm],
+      [finalUrl]
+    ).catch(() => {});
 
     return NextResponse.json({
       success: true,

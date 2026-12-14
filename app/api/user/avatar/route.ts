@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
-import { resolveDirectCdnUrlIfMediaProxy, uploadBufferToB2 } from "@/lib/b2";
+import { deleteOldAvatarObjects, resolveDirectCdnUrlIfMediaProxy, uploadBufferToB2 } from "@/lib/b2";
 import { User } from "@/models/User.model";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 
@@ -158,6 +158,8 @@ export async function POST(req: NextRequest) {
     // A single variant must still be usable as the main photo.
     if (!setFields.image) setFields.image = uploads[0].url;
 
+    const oldAvatarUrls = [user.image, (user as any).imageMd, (user as any).imageSm];
+
     const updated = await User.findByIdAndUpdate(
       user._id,
       { $set: setFields },
@@ -165,6 +167,9 @@ export async function POST(req: NextRequest) {
     )
       .select(PROFILE_FIELDS)
       .lean();
+
+    // Fire-and-forget cleanup of replaced B2 avatar objects
+    deleteOldAvatarObjects(oldAvatarUrls, Object.values(setFields)).catch(() => {});
 
     return NextResponse.json(
       { success: true, urls: setFields, user: updated },
