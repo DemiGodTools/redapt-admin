@@ -29,12 +29,6 @@ export async function GET(req: NextRequest) {
     // media) for every like and recent read, which made profile loads heavy.
     const user = await User.findOne({ email: userEmail })
       .populate({
-        path: "likes",
-        select: "title cover type for author category series",
-        populate: { path: "series", select: "title type cover", strictPopulate: false },
-        strictPopulate: false,
-      })
-      .populate({
         path: "recentReads.chapter",
         select: "title cover type for author category series media duration total",
         populate: [

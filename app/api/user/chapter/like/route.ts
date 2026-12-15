@@ -3,8 +3,7 @@ import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { Chapter } from "@/models/Chapter.model";
 import { Types } from "mongoose";
-import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
-import { checkDistributedRateLimit } from "@/lib/userAuth";
+import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
 
 interface LikeChapterBody {
   chapterId: string;
@@ -13,18 +12,20 @@ interface LikeChapterBody {
 
 export async function POST(req: Request) {
   try {
-    await connectMongo();
+    const authUser = await getAuthenticatedUser(req);
 
-    const { user } = await getVerifiedUserAndEntitlement(req);
-
-    if (!user) {
+    if (!authUser?.email && !authUser?.userId) {
       return NextResponse.json(
         { success: false, message: "Unauthorized: Invalid or missing session" },
         { status: 401 }
       );
     }
 
-    const rate = await checkDistributedRateLimit(`like:${user._id.toString()}`, 40, 30_000);
+    const rate = await checkDistributedRateLimit(
+      `like:${authUser.userId || authUser.email}`,
+      40,
+      30_000
+    );
     if (!rate.allowed) {
       return NextResponse.json(
         { success: false, message: "Too many like actions. Please slow down." },
@@ -41,16 +42,31 @@ export async function POST(req: Request) {
       );
     }
 
-    const chapterId = new Types.ObjectId(body.chapterId);
+    await connectMongo();
 
-    // Prefer explicit desiredLiked from idempotent clients; fall back to DB check for legacy builds
-    // (userProjection in verifyUserEntitlement omits likes array to keep auth fast).
-    const [chapterExists, alreadyLiked] = await Promise.all([
-      Chapter.exists({ _id: chapterId }),
-      typeof body?.desiredLiked === "boolean"
+    const chapterId = new Types.ObjectId(body.chapterId);
+    let userObjectId: Types.ObjectId | null =
+      authUser.userId && Types.ObjectId.isValid(authUser.userId)
+        ? new Types.ObjectId(authUser.userId)
+        : null;
+
+    const [resolvedUserDoc, chapterExists] = await Promise.all([
+      userObjectId
         ? Promise.resolve(null)
-        : User.exists({ _id: user._id, likes: chapterId }),
+        : User.findOne({ email: authUser.email }).select("_id").lean() as Promise<any>,
+      Chapter.exists({ _id: chapterId }),
     ]);
+
+    if (!userObjectId && resolvedUserDoc?._id) {
+      userObjectId = new Types.ObjectId(String(resolvedUserDoc._id));
+    }
+
+    if (!userObjectId) {
+      return NextResponse.json(
+        { success: false, message: "User not found" },
+        { status: 404 }
+      );
+    }
 
     if (!chapterExists) {
       return NextResponse.json(
@@ -58,6 +74,11 @@ export async function POST(req: Request) {
         { status: 404 }
       );
     }
+
+    const alreadyLiked =
+      typeof body?.desiredLiked === "boolean"
+        ? null
+        : await User.exists({ _id: userObjectId, likes: chapterId });
 
     const targetLiked =
       typeof body?.desiredLiked === "boolean"
@@ -69,7 +90,7 @@ export async function POST(req: Request) {
     if (!targetLiked) {
       // Atomic pull: only decrement Chapter.likes if this user actually had it liked
       const pullRes = await User.updateOne(
-        { _id: user._id, likes: chapterId },
+        { _id: userObjectId, likes: chapterId },
         { $pull: { likes: chapterId } }
       );
 
@@ -99,7 +120,7 @@ export async function POST(req: Request) {
     } else {
       // Atomic add: only increment Chapter.likes if chapterId was NOT already in user.likes
       const addRes = await User.updateOne(
-        { _id: user._id, likes: { $ne: chapterId } },
+        { _id: userObjectId, likes: { $ne: chapterId } },
         { $addToSet: { likes: chapterId } }
       );
 
