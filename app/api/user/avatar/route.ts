@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
-import { deleteOldAvatarObjects, resolveDirectCdnUrlIfMediaProxy, uploadBufferToB2 } from "@/lib/b2";
+import {
+  deleteOldAvatarObjects,
+  getB2MediaUrl,
+  resolveDirectCdnUrlIfMediaProxy,
+  uploadBufferToB2,
+} from "@/lib/b2";
 import { User } from "@/models/User.model";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 
@@ -69,6 +74,42 @@ export async function POST(req: NextRequest) {
     }
 
     const contentType = req.headers.get("content-type") || "";
+
+    // Fast path: Direct-to-B2 presigned upload commit ({ key: "profiles/..." })
+    if (contentType.includes("application/json")) {
+      const body = await req.json().catch(() => null);
+      const rawKey = typeof body?.key === "string" ? body.key.trim() : "";
+      if (!rawKey || !rawKey.startsWith("profiles/") || rawKey.includes("..")) {
+        return NextResponse.json(
+          { success: false, message: "Invalid avatar storage key" },
+          { status: 400 }
+        );
+      }
+
+      const cdnUrl = resolveDirectCdnUrlIfMediaProxy(getB2MediaUrl(rawKey));
+      const setFields = {
+        image: cdnUrl,
+        imageMd: cdnUrl,
+        imageSm: cdnUrl,
+      };
+      const oldAvatarUrls = [user.image, (user as any).imageMd, (user as any).imageSm];
+
+      const updated = await User.findByIdAndUpdate(
+        user._id,
+        { $set: setFields },
+        { new: true }
+      )
+        .select(PROFILE_FIELDS)
+        .lean();
+
+      deleteOldAvatarObjects(oldAvatarUrls, [cdnUrl]).catch(() => {});
+
+      return NextResponse.json(
+        { success: true, urls: setFields, user: updated },
+        { headers: { "Cache-Control": "private, no-store" } }
+      );
+    }
+
     if (!contentType.includes("multipart/form-data")) {
       return NextResponse.json(
         { success: false, message: "Expected a multipart image upload" },
@@ -155,8 +196,10 @@ export async function POST(req: NextRequest) {
     const setFields: Record<string, string> = {};
     for (const upload of uploads) setFields[upload.column] = upload.url;
 
-    // A single variant must still be usable as the main photo.
+    // A single variant must still be usable across all avatar sizes.
     if (!setFields.image) setFields.image = uploads[0].url;
+    if (!setFields.imageMd) setFields.imageMd = setFields.image;
+    if (!setFields.imageSm) setFields.imageSm = setFields.imageMd;
 
     const oldAvatarUrls = [user.image, (user as any).imageMd, (user as any).imageSm];
 
