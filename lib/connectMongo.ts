@@ -86,7 +86,8 @@ async function connectMongo(): Promise<typeof mongoose> {
         socketTimeoutMS: 20000,
         maxPoolSize: 5,
         minPoolSize: 0,
-        maxIdleTimeMS: 60000,
+        maxIdleTimeMS: 300000,
+        autoIndex: process.env.NODE_ENV !== "production",
       };
       // Prefer direct replica-set URI when configured to avoid 5s SRV DNS timeouts on serverless/ISP networks
       const primaryUri =

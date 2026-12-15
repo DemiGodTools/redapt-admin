@@ -3,7 +3,7 @@ import { Schema, model, models } from "mongoose";
 
 const CommentSchema = new Schema<IComment>(
   {
-    by: { type: Schema.Types.ObjectId, ref: "User", required: false, index: true },
+    by: { type: Schema.Types.ObjectId, ref: "User", required: false },
     targetId: { type: Schema.Types.ObjectId, required: false },
     targetType: {
       type: String,
@@ -11,7 +11,7 @@ const CommentSchema = new Schema<IComment>(
       required: false,
     },
     clientRequestId: { type: String, required: false, trim: true, maxlength: 80 },
-    userEmail: { type: String, index: true },
+    userEmail: { type: String },
     userName: { type: String },
     userHandle: { type: String },
     userImage: { type: String },

@@ -1,5 +1,5 @@
 import mongoose, { Types } from "mongoose";
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Comment } from "@/models/Comment.model";
@@ -238,8 +238,34 @@ export async function handleGetComments(req: NextRequest) {
   }
 }
 
-export async function handlePostComment(req: Request) {
+export async function handlePostComment(
+  req: Request,
+  forcedTargetType?: "chapter" | "qna" | "question"
+) {
   try {
+    const body = await req.json().catch(() => ({}));
+    const { chapterId, text, isQna } = body;
+    const rawReqId =
+      typeof body?.clientRequestId === "string"
+        ? body.clientRequestId.trim().slice(0, 80)
+        : "";
+    const clientRequestId = rawReqId || undefined;
+
+    if (!chapterId || !Types.ObjectId.isValid(chapterId)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid comment target" },
+        { status: 400 }
+      );
+    }
+
+    const sanitized = sanitizeCommentText(text);
+    if (!sanitized.ok) {
+      return NextResponse.json(
+        { success: false, message: sanitized.message },
+        { status: 400 }
+      );
+    }
+
     await connectMongo();
 
     const { user } = await getVerifiedUserAndEntitlement(req);
@@ -264,34 +290,17 @@ export async function handlePostComment(req: Request) {
       );
     }
 
-    const body = await req.json().catch(() => ({}));
-    const { chapterId, text, isQna } = body;
-    const rawReqId =
-      typeof body?.clientRequestId === "string"
-        ? body.clientRequestId.trim().slice(0, 80)
-        : "";
-    const clientRequestId = rawReqId || undefined;
-
-    if (!chapterId || !Types.ObjectId.isValid(chapterId)) {
-      return NextResponse.json(
-        { success: false, message: "Invalid comment target" },
-        { status: 400 }
-      );
-    }
-
-    const sanitized = sanitizeCommentText(text);
-    if (!sanitized.ok) {
-      return NextResponse.json(
-        { success: false, message: sanitized.message },
-        { status: 400 }
-      );
-    }
-
     const commentId = new Types.ObjectId();
     const targetObjectId = new Types.ObjectId(chapterId);
     const isQnaTarget = Boolean(isQna || body.qna === 1 || body.qna === "1");
-    const targetType: "chapter" | "qna" | "question" = isQnaTarget ? "qna" : "chapter";
-    const countField = isQnaTarget ? "qnaCommentsCount" : "commentsCount";
+    const rawTargetType = forcedTargetType || body?.targetType;
+    const targetType: "chapter" | "qna" | "question" =
+      rawTargetType === "question"
+        ? "question"
+        : rawTargetType === "qna" || isQnaTarget
+          ? "qna"
+          : "chapter";
+    const countField = targetType === "qna" ? "qnaCommentsCount" : "commentsCount";
 
     // Create Comment FIRST (with unique clientRequestId index for idempotency) so duplicate retries
     // never over-increment Chapter.commentsCount.
@@ -323,48 +332,71 @@ export async function handlePostComment(req: Request) {
             message: "Comment added successfully",
             data: normalizedExisting,
             comment: normalizedExisting,
+            deduped: true,
           });
         }
       }
       throw createErr;
     }
 
-    const updatedChapter: any = await Chapter.findOneAndUpdate(
-      { _id: targetObjectId },
-      { $inc: { [countField]: 1 } },
-      { projection: { _id: 1 } }
-    ).lean();
+    // Defer counter increments and legacy/question target reconciliation after response is flushed
+    after(async () => {
+      try {
+        await connectMongo();
+        if (targetType === "question") {
+          const [existingQuestion] = await Promise.all([
+            Question.findOneAndUpdate(
+              { _id: targetObjectId },
+              { $inc: { commentsCount: 1 } },
+              { projection: { _id: 1 } }
+            ).lean() as Promise<any>,
+            Chapter.updateMany(
+              { questions: targetObjectId },
+              { $inc: { qnaCommentsCount: 1 } }
+            ),
+          ]);
+          if (!existingQuestion) {
+            await Comment.findByIdAndDelete(commentId).catch(() => {});
+          }
+          return;
+        }
 
-    if (!updatedChapter) {
-      // Target might be a Question ID (or Chapter owning a Question)
-      const [parentChapter, existingQuestion] = await Promise.all([
-        Chapter.findOneAndUpdate(
-          { questions: targetObjectId },
-          { $inc: { qnaCommentsCount: 1 } },
-          { projection: { _id: 1 } }
-        ).lean() as Promise<any>,
-        Question.findOneAndUpdate(
+        const updatedChapter: any = await Chapter.findOneAndUpdate(
           { _id: targetObjectId },
-          { $inc: { commentsCount: 1 } },
+          { $inc: { [countField]: 1 } },
           { projection: { _id: 1 } }
-        ).lean() as Promise<any>,
-      ]);
+        ).lean();
 
-      if (!parentChapter && !existingQuestion) {
-        await Comment.findByIdAndDelete(commentId).catch(() => {});
-        return NextResponse.json(
-          { success: false, message: "Content not found" },
-          { status: 404 }
-        );
-      }
+        if (!updatedChapter) {
+          const [parentChapter, existingQuestion] = await Promise.all([
+            Chapter.findOneAndUpdate(
+              { questions: targetObjectId },
+              { $inc: { qnaCommentsCount: 1 } },
+              { projection: { _id: 1 } }
+            ).lean() as Promise<any>,
+            Question.findOneAndUpdate(
+              { _id: targetObjectId },
+              { $inc: { commentsCount: 1 } },
+              { projection: { _id: 1 } }
+            ).lean() as Promise<any>,
+          ]);
 
-      if (existingQuestion) {
-        await Comment.updateOne(
-          { _id: commentId },
-          { $set: { targetType: "question" } }
-        );
+          if (!parentChapter && !existingQuestion) {
+            await Comment.findByIdAndDelete(commentId).catch(() => {});
+            return;
+          }
+
+          if (existingQuestion) {
+            await Comment.updateOne(
+              { _id: commentId },
+              { $set: { targetType: "question" } }
+            );
+          }
+        }
+      } catch (bgErr) {
+        console.error("COMMENT AFTER() COUNTER ERROR:", bgErr);
       }
-    }
+    });
 
     const populatedComment = {
       _id: commentId.toString(),
