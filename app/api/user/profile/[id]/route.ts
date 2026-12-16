@@ -49,7 +49,7 @@ export async function GET(
 
     // Fast indexed seeks: single flat select on User with zero heavy nested population
     const userFields =
-      "_id name userId image imageMd imageSm bio profession visibility streakData joinedSeries questionsAttempted streak recentReads profileLevel";
+      "_id name userId image imageMd imageSm bio profession visibility streakData joinedSeries questionsAttempted streak profileLevel";
 
     if (/^[a-f\d]{24}$/i.test(cleanId) && Types.ObjectId.isValid(cleanId)) {
       targetUser = await User.findById(cleanId).select(userFields).lean();

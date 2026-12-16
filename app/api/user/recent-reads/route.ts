@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import "@/models/Chapter.model";
 import "@/models/Category.model";
 import { getAuthenticatedUser } from "@/lib/userAuth";
 import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
+import { IS_EARLY_ACCESS_FREE, normalizeServerTier } from "@/lib/verifyUserEntitlement";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 
 async function getEmailFromRequest(req: NextRequest): Promise<string | null> {
   const authUser = await getAuthenticatedUser(req);
@@ -22,17 +25,23 @@ export async function GET(req: NextRequest) {
     const user = await User.findOne({ email })
       .populate({
         path: "recentReads.chapter",
+        select: "title cover type for author category series media duration total",
         populate: [
-          { path: "category" },
+          { path: "category", select: "name", strictPopulate: false },
           { path: "series", select: "title type cover", strictPopulate: false },
         ],
+        strictPopulate: false,
       })
-      .select("recentReads")
+      .select("recentReads subscription")
       .lean();
 
     if (!user) {
       return NextResponse.json({ success: false, message: "User not found" }, { status: 404 });
     }
+
+    const effectivePlan = IS_EARLY_ACCESS_FREE
+      ? 3
+      : normalizeServerTier((user as any).subscription?.plan);
 
     const validRecentChapters = ((user as any).recentReads || [])
       .map((r: any) => r?.chapter)
@@ -41,18 +50,28 @@ export async function GET(req: NextRequest) {
       await attachSeriesMetadataToChapters(validRecentChapters);
     }
 
-    // Format for app consumption
+    // Format for app consumption with entitlement redaction & direct CDN streamUrl
     const formatted = ((user as any).recentReads || [])
-      .filter((r: any) => Boolean(r.chapter))
-      .map((r: any) => ({
-        content: r.chapter,
-        readtill: String(r.readtill || "1"),
-        total: String(r.total || "1"),
-        readAt: r.readAt ? new Date(r.readAt).toISOString() : new Date().toISOString(),
-      }));
+      .filter((r: any) => Boolean(r.chapter && typeof r.chapter === "object"))
+      .map((r: any) => {
+        const ch = { ...r.chapter };
+        const reqPlan = Number(ch.for) || 0;
+        if (effectivePlan < reqPlan) {
+          ch.media = "";
+          ch.streamUrl = "";
+        } else if (ch.media) {
+          ch.streamUrl = resolveDirectCdnUrlIfMediaProxy(ch.media);
+        }
+        return {
+          content: ch,
+          readtill: String(r.readtill || "1"),
+          total: String(r.total || "1"),
+          readAt: r.readAt ? new Date(r.readAt).toISOString() : new Date().toISOString(),
+        };
+      });
 
     const response = NextResponse.json({ success: true, data: formatted });
-    response.headers.set("Cache-Control", "private, max-age=10, stale-while-revalidate=30");
+    response.headers.set("Cache-Control", "private, no-store");
     return response;
   } catch (error) {
     console.error("GET recent-reads error:", error);
@@ -71,17 +90,17 @@ export async function POST(req: NextRequest) {
     }
 
     const { chapterId, readtill, total } = await req.json();
-    if (!chapterId) {
-      return NextResponse.json({ success: false, message: "chapterId is required" }, { status: 400 });
+    if (!chapterId || !Types.ObjectId.isValid(String(chapterId))) {
+      return NextResponse.json({ success: false, message: "Valid chapterId is required" }, { status: 400 });
     }
 
     await connectMongo();
-    const user = await User.findOne({ email }).select("recentReads");
+    const user: any = await User.findOne({ email }).select("_id recentReads").lean();
     if (!user) {
       return NextResponse.json({ success: false, message: "User not found" }, { status: 404 });
     }
 
-    const rawList: any[] = user.recentReads || [];
+    const rawList: any[] = Array.isArray(user.recentReads) ? user.recentReads : [];
     const existingEntry = rawList.find(
       (item: any) => String(item.chapter?._id || item.chapter) === String(chapterId)
     );
@@ -99,9 +118,9 @@ export async function POST(req: NextRequest) {
         ? String(existingTotalNum)
         : String(total || "1");
     const safeReadtill =
-      incomingReadtillNum === 0 && existingReadtillNum > 0 && incomingTotalNum <= 1
+      incomingReadtillNum <= 1 && existingReadtillNum > 1 && incomingTotalNum <= 1
         ? String(existingReadtillNum)
-        : String(readtill || "1");
+        : String(Math.max(1, incomingReadtillNum));
 
     // Filter out existing entry for this chapter
     const filtered = rawList.filter(
@@ -110,15 +129,17 @@ export async function POST(req: NextRequest) {
 
     // Unshift the newly updated progress
     filtered.unshift({
-      chapter: chapterId,
+      chapter: new Types.ObjectId(String(chapterId)),
       readtill: safeReadtill,
       total: safeTotal,
       readAt: new Date(),
     });
 
-    // Cap at 10 recent items so the user document stays small and fast to read
-    user.recentReads = filtered.slice(0, 10);
-    await user.save();
+    // Cap at 20 recent items so the user document stays small and fast to read
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { recentReads: filtered.slice(0, 20) } }
+    );
 
     return NextResponse.json({ success: true, message: "Progress saved" });
   } catch (error) {

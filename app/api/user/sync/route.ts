@@ -27,7 +27,7 @@ export const dynamic = "force-dynamic";
  * the idempotency window does not add the seconds twice.
  */
 
-const RECENT_READS_LIMIT = 10;
+const RECENT_READS_LIMIT = 20;
 const MAX_SYNC_SECONDS = 7200; // 2 hours of offline backlog per batch
 const MAX_PROGRESS_ITEMS = 20;
 const IDEMPOTENCY_WINDOW_MS = 15 * 60 * 1000;
@@ -179,12 +179,15 @@ export async function POST(req: NextRequest) {
       const incomingReadtill = toPositiveInt(item?.readtill);
       const incomingTotal = toPositiveInt(item?.total);
 
-      // Never let a half-loaded client (0/1) overwrite valid saved progress.
+      // Never let an unloaded client (total <= 1 & readtill <= 1) overwrite valid saved progress,
+      // while allowing intentional backwards seeking or re-reading when total > 1.
       const safeTotal = incomingTotal > 1 ? incomingTotal : existingTotal > 1 ? existingTotal : 1;
-      const safeReadtill = Math.min(
-        Math.max(incomingReadtill, existingReadtill, 1),
-        safeTotal
-      );
+      const isUnloadedClobber =
+        incomingTotal <= 1 && incomingReadtill <= 1 && existingReadtill > 1;
+      const rawReadtill = isUnloadedClobber
+        ? existingReadtill
+        : Math.max(incomingReadtill, 1);
+      const safeReadtill = Math.min(rawReadtill, safeTotal);
 
       updatedEntries.push({
         chapter: new Types.ObjectId(chapterId),
@@ -194,27 +197,29 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    let nextRecentReads: any[] | undefined;
     if (updatedEntries.length > 0) {
       const updatedIds = new Set(updatedEntries.map((entry) => String(entry.chapter)));
 
-      // Newest incoming first, then older history, capped small so the user
+      // Newest incoming first, then older history, capped at 20 so the user
       // document stays tiny (fast reads, far from the 16 MB limit).
-      const merged = [
+      nextRecentReads = [
         ...updatedEntries,
         ...existingReads.filter(
           (entry) => !updatedIds.has(String(entry?.chapter?._id || entry?.chapter || ""))
         ),
       ].slice(0, RECENT_READS_LIMIT);
-
-      user.recentReads = merged;
-      user.markModified("recentReads");
     }
 
-    // ---- 3. Save once ------------------------------------------------------
-    if (batchId) user.lastSyncBatchId = batchId;
-    user.lastSyncAt = new Date();
+    // ---- 3. Atomic update (avoids Mongoose VersionError on concurrent writes) ----
+    const updateSet: Record<string, any> = {
+      lastSyncAt: new Date(),
+      ...(batchId ? { lastSyncBatchId: batchId } : {}),
+      ...(safeSeconds > 0 ? { streakData: user.streakData } : {}),
+      ...(nextRecentReads ? { recentReads: nextRecentReads } : {}),
+    };
 
-    await user.save();
+    await User.updateOne({ _id: user._id }, { $set: updateSet });
 
     return NextResponse.json({
       success: true,
