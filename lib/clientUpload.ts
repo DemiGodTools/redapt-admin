@@ -8,17 +8,24 @@ export async function uploadFileSmart(
   folder: string = "media",
   onProgress?: (percent: number) => void
 ): Promise<string> {
+  // Linearize PDFs in browser before upload for Fast Web View (instant Page 1 streaming)
+  const isPdf =
+    file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  const uploadTarget = isPdf
+    ? await import("./pdfLinearizer").then((m) => m.linearizePdfInBrowser(file))
+    : file;
+
   const DIRECT_UPLOAD_THRESHOLD = 3.5 * 1024 * 1024; // 3.5 MB
 
-  if (file.size > DIRECT_UPLOAD_THRESHOLD) {
-    const contentType = file.type || "application/octet-stream";
+  if (uploadTarget.size > DIRECT_UPLOAD_THRESHOLD) {
+    const contentType = uploadTarget.type || "application/octet-stream";
 
     // 1. Get presigned S3 PUT URL from backend
     const presignRes = await fetch("/api/upload/presign", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        filename: file.name,
+        filename: uploadTarget.name,
         contentType,
         folder,
       }),
@@ -56,14 +63,14 @@ export async function uploadFileSmart(
         reject(new Error("Network error during direct B2 file upload"));
       };
 
-      xhr.send(file);
+      xhr.send(uploadTarget);
     });
   }
 
   // Standard small-file upload via /api/upload
   return new Promise<string>((resolve, reject) => {
     const formData = new FormData();
-    formData.append("file", file);
+    formData.append("file", uploadTarget);
     formData.append("folder", folder);
 
     const xhr = new XMLHttpRequest();

@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -48,7 +49,8 @@ export async function POST(req: NextRequest) {
     }
 
     const sanitizedName = filename.replace(/[^a-zA-Z0-9.-]/g, "_");
-    const key = `${cleanFolder}/${Date.now()}-${sanitizedName}`;
+    const uniqueSuffix = crypto.randomBytes(4).toString("hex");
+    const key = `${cleanFolder}/${Date.now()}-${uniqueSuffix}-${sanitizedName}`;
 
     const command = new PutObjectCommand({
       Bucket: B2_BUCKET,

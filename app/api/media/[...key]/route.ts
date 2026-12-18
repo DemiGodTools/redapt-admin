@@ -1,6 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { getCdnSignedUrl } from "@/lib/b2";
-import { recordBandwidthEgress } from "@/lib/bandwidthTracker";
+import { flushBandwidth, recordBandwidthEgress } from "@/lib/bandwidthTracker";
 
 export const dynamic = "force-dynamic";
 
@@ -109,6 +109,13 @@ export async function GET(
             headers["Content-Length"] = String(upstreamLength);
           }
 
+          after(async () => {
+            if (upstreamLength > 0) {
+              await recordBandwidthEgress(key, upstreamLength);
+            }
+            await flushBandwidth();
+          });
+
           return new Response(b2Res.body, {
             status: 200,
             headers,
@@ -130,7 +137,10 @@ export async function GET(
     // so range requests and replays skip cold serverless invocations.
     const estMediaBytes =
       key.endsWith(".mp3") || key.endsWith(".m4a") || key.endsWith(".opus") ? 3500000 : 1500000;
-    recordBandwidthEgress(key, estMediaBytes).catch(() => {});
+    after(async () => {
+      await recordBandwidthEgress(key, estMediaBytes);
+      await flushBandwidth();
+    });
 
     const response = NextResponse.redirect(cdnUrl, 307);
     response.headers.set("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=60");
