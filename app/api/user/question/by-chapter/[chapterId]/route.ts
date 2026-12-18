@@ -105,11 +105,18 @@ export async function GET(
       .map((sid) => qMap.get(sid) || embeddedMap.get(sid))
       .filter(Boolean);
 
-    return NextResponse.json({
-      success: true,
-      data: finalQuestions,
-      total: finalQuestions.length,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        data: finalQuestions,
+        total: finalQuestions.length,
+      },
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",
+        },
+      }
+    );
   } catch (error: any) {
     console.error("Fetch Chapter Questions Error:", error);
     return NextResponse.json(

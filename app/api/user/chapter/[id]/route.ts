@@ -29,15 +29,9 @@ export async function GET(
       return NextResponse.json({ success: false, message: "Invalid chapter id" }, { status: 400 });
     }
 
-    // ⚡ 1. SECURE: Run auth check, raw questions projection, and chapter populate in parallel
-    const chapterObjectId = new Types.ObjectId(id);
-
-    const [authResult, rawChapterDoc, populatedChapter] = await Promise.all([
+    // ⚡ 1. SECURE: Run auth check and chapter populate in parallel (single chapter query)
+    const [authResult, populatedChapter] = await Promise.all([
       getVerifiedUserAndEntitlement(req),
-      Chapter.collection.findOne(
-        { _id: chapterObjectId },
-        { projection: { questions: 1 } }
-      ),
       Chapter.findById(id)
         .populate({ path: "category", strictPopulate: false })
         .populate({ path: "subCategory", strictPopulate: false })
@@ -92,9 +86,7 @@ export async function GET(
     chapter.transcript = lyricsVal;
     chapter.lyrics = lyricsVal;
 
-    const rawQuestionsList = Array.isArray(rawChapterDoc?.questions) && rawChapterDoc.questions.length > 0
-        ? rawChapterDoc.questions
-        : Array.isArray(chapter.questions) ? chapter.questions : [];
+    const rawQuestionsList = Array.isArray(chapter.questions) ? chapter.questions : [];
 
     if (rawQuestionsList.length > 0) {
       const stringIds: string[] = [];

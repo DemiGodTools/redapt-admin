@@ -81,10 +81,10 @@ async function connectMongo(): Promise<typeof mongoose> {
       const poolOptions = {
         dbName: DB_NAME,
         bufferCommands: false,
-        serverSelectionTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 8000,
         connectTimeoutMS: 5000,
         socketTimeoutMS: 20000,
-        maxPoolSize: 5,
+        maxPoolSize: process.env.VERCEL ? 2 : 5,
         minPoolSize: 0,
         maxIdleTimeMS: 300000,
         autoIndex: process.env.NODE_ENV !== "production",
