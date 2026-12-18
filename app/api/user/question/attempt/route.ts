@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Types } from "mongoose";
 import { User } from "@/models/User.model";
 import { Question } from "@/models/Question.model";
 import { STREAK_THRESHOLD, MAX_LEVEL } from "@/lib/levels";
@@ -17,20 +18,26 @@ export async function POST(req: Request) {
       );
     }
 
-    await connectMongo();
+    const body = await req.json().catch(() => ({}));
+    const { questionId, Answer, iscorrect } = body;
 
-    const body = await req.json();
-    const { questionId, Answer, iscorrect} = body;
-    
-
-    if (!questionId || Answer === undefined || iscorrect === undefined) {
+    if (!questionId || !Types.ObjectId.isValid(String(questionId)) || Answer === undefined || iscorrect === undefined) {
       return NextResponse.json(
-        { error: "Missing required fields" },
+        { error: "Missing or invalid required fields" },
         { status: 400 },
       );
     }
 
-    const questionExists = await Question.findById(questionId);
+    await connectMongo();
+
+    const questionObjectId = new Types.ObjectId(String(questionId));
+    const [questionExists, user]: [any, any] = await Promise.all([
+      Question.exists({ _id: questionObjectId }),
+      User.findOne({ email: userEmail })
+        .select("_id correctAnsStreak profileLevel")
+        .lean(),
+    ]);
+
     if (!questionExists) {
       return NextResponse.json(
         { error: "Question not found" },
@@ -38,7 +45,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const user = await User.findOne({ email: userEmail });
     if (!user) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
@@ -59,21 +65,22 @@ export async function POST(req: Request) {
       currentStreak = 0;
     }
 
-    user.correctAnsStreak = currentStreak;
-    user.profileLevel = currentLevel;
-
-    user.questionsAttempted.push({
-      question: questionId,
-      answered: Answer,
-    });
-
-    // Keep only the latest 200 attempts so the user document cannot grow without
-    // limit (slow reads and the 16 MB document cap are both real risks).
-    if (user.questionsAttempted.length > 200) {
-      user.questionsAttempted = user.questionsAttempted.slice(-200);
-    }
-
-    await user.save();
+    // Atomic update with bounded $slice: -200 avoids VersionError and full-doc rewrites
+    await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          correctAnsStreak: currentStreak,
+          profileLevel: currentLevel,
+        },
+        $push: {
+          questionsAttempted: {
+            $each: [{ question: questionObjectId, answered: Answer }],
+            $slice: -200,
+          },
+        },
+      }
+    );
 
     return NextResponse.json({
       success: true,

@@ -4,6 +4,7 @@ import connectMongo from "@/lib/connectMongo";
 import { Category } from "@/models/Category.model";
 import { Chapter } from "@/models/Chapter.model";
 import { Series } from "@/models/Series.model";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 
 export interface SearchIndexItem {
   id: string;
@@ -124,7 +125,7 @@ async function buildSearchIndex(): Promise<CachedSearchIndex> {
       kind,
       title: String(s.title || "").trim(),
       author: String(s.author || "READAPT").trim(),
-      cover: String(s.cover || ""),
+      cover: resolveDirectCdnUrlIfMediaProxy(String(s.cover || "")),
       categoryId: catId,
       categoryName: categoryNameById.get(catId) || "",
       subCategoryName: categoryNameById.get(subCatId) || "",
@@ -164,7 +165,7 @@ async function buildSearchIndex(): Promise<CachedSearchIndex> {
       mediaType: ch.type === "audio" ? "audio" : "pdf",
       title: String(ch.title || "").trim(),
       author: String(ch.author || "READAPT").trim(),
-      cover: String(ch.cover || ""),
+      cover: resolveDirectCdnUrlIfMediaProxy(String(ch.cover || "")),
       categoryId: catId,
       categoryName: categoryNameById.get(catId) || "",
       subCategoryName: categoryNameById.get(subCatId) || "",

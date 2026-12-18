@@ -9,6 +9,7 @@ import { Series } from "@/models/Series.model";
 import { Thought } from "@/models/Thought.model";
 import { Banner } from "@/models/Banner.model";
 import { IS_EARLY_ACCESS_FREE } from "@/lib/verifyUserEntitlement";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 import {
   checkDistributedRateLimit,
   getAuthenticatedUser,
@@ -30,14 +31,21 @@ let sharedFeedInFlight: Promise<{
   expiresAt: number;
 }> | null = null;
 
-function normalizeChapterStatsForFeed(ch: any) {
+function normalizeChapterStatsForFeed(ch: any, userPlan = 3) {
   if (!ch || typeof ch !== "object") return ch;
   const legacyCommentCount = Array.isArray(ch.comments) ? ch.comments.length : 0;
   const legacyQnaCount = Array.isArray(ch.qnaComments) ? ch.qnaComments.length : 0;
   const commentsCount = Math.max(Number(ch.commentsCount) || 0, legacyCommentCount);
   const qnaCommentsCount = Math.max(Number(ch.qnaCommentsCount) || 0, legacyQnaCount);
+  const reqPlan = Number(ch.for) || 0;
+  const canStream = userPlan >= reqPlan;
   return {
     ...ch,
+    ...(ch.cover ? { cover: resolveDirectCdnUrlIfMediaProxy(ch.cover) } : {}),
+    ...(ch.image ? { image: resolveDirectCdnUrlIfMediaProxy(ch.image) } : {}),
+    ...(ch.media && canStream
+      ? { streamUrl: resolveDirectCdnUrlIfMediaProxy(ch.media) }
+      : {}),
     likes: Math.max(0, Number(ch.likes) || 0),
     commentsCount,
     qnaCommentsCount,
@@ -80,6 +88,7 @@ async function getSharedFeedCatalog() {
         : 0;
       return {
         ...s,
+        ...(s.cover ? { cover: resolveDirectCdnUrlIfMediaProxy(s.cover) } : {}),
         joinedCount,
         chapterCount,
       };
@@ -301,8 +310,8 @@ export async function GET(req: NextRequest) {
                 : "Readapt Curators"),
             subtitle: b.subtitle || "",
             author: b.author || b.chapter?.author || b.series?.author || "Readapt Curators",
-            cover: b.image,
-            image: b.image,
+            cover: resolveDirectCdnUrlIfMediaProxy(b.image),
+            image: resolveDirectCdnUrlIfMediaProxy(b.image),
             category:
               b.category ||
               b.chapter?.category?.name ||
@@ -339,8 +348,8 @@ export async function GET(req: NextRequest) {
               redirectionType: "chapter",
               targetId: String(ch._id),
               targetModel: "Chapter",
-              cover: ch.cover || ch.image,
-              image: ch.cover || ch.image,
+              cover: resolveDirectCdnUrlIfMediaProxy(ch.cover || ch.image),
+              image: resolveDirectCdnUrlIfMediaProxy(ch.cover || ch.image),
               subText: `By ${ch.author || "Readapt Curators"}`,
             }));
           }
@@ -355,15 +364,21 @@ export async function GET(req: NextRequest) {
             redirectionType: "chapter",
             targetId: String(ch._id),
             targetModel: "Chapter",
-            cover: ch.cover || ch.image,
-            image: ch.cover || ch.image,
+            cover: resolveDirectCdnUrlIfMediaProxy(ch.cover || ch.image),
+            image: resolveDirectCdnUrlIfMediaProxy(ch.cover || ch.image),
             subText: `By ${ch.author || "Readapt Curators"}`,
           }));
         })();
 
-    const normalizedPersonalized = personalizedChapters.map(normalizeChapterStatsForFeed);
-    const normalizedTrending = trendingChapters.map(normalizeChapterStatsForFeed);
-    const normalizedAvailable = available.map(normalizeChapterStatsForFeed);
+    const normalizedPersonalized = personalizedChapters.map((ch: any) =>
+      normalizeChapterStatsForFeed(ch, userPlan)
+    );
+    const normalizedTrending = trendingChapters.map((ch: any) =>
+      normalizeChapterStatsForFeed(ch, userPlan)
+    );
+    const normalizedAvailable = available.map((ch: any) =>
+      normalizeChapterStatsForFeed(ch, userPlan)
+    );
 
     const response = NextResponse.json({
       success: true,

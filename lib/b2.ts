@@ -88,25 +88,82 @@ export function resolveDirectCdnUrlIfMediaProxy(
 ): string {
   if (!mediaUrl || typeof mediaUrl !== "string") return "";
   const trimmed = mediaUrl.trim();
-  if (!trimmed || !trimmed.includes("/api/media/")) return trimmed;
+  if (!trimmed || trimmed.startsWith("data:")) return trimmed;
   if (!process.env.CDN_SIGNING_SECRET?.trim()) return trimmed;
-  try {
-    const afterMedia = trimmed.split("/api/media/")[1]?.split("?")[0];
-    if (!afterMedia) return trimmed;
-    const decodedKey = afterMedia
-      .split("/")
-      .map((seg) => {
-        try {
-          return decodeURIComponent(seg);
-        } catch {
-          return seg;
-        }
-      })
-      .join("/");
-    return getCdnSignedUrl(decodedKey, expiresInSeconds);
-  } catch {
-    return trimmed;
+
+  // 1. Proxy URLs: .../api/media/<key>
+  if (trimmed.includes("/api/media/")) {
+    try {
+      const afterMedia = trimmed.split("/api/media/")[1]?.split("?")[0];
+      if (!afterMedia) return trimmed;
+      const decodedKey = afterMedia
+        .split("/")
+        .map((seg) => {
+          try {
+            return decodeURIComponent(seg);
+          } catch {
+            return seg;
+          }
+        })
+        .join("/");
+      return getCdnSignedUrl(decodedKey, expiresInSeconds);
+    } catch {
+      return trimmed;
+    }
   }
+
+  // 2. Self-heal already-saved expiring CDN URLs (re-sign with fresh exp)
+  if (trimmed.startsWith(CDN_BASE_URL + "/")) {
+    try {
+      const parsed = new URL(trimmed);
+      const rawPath = parsed.pathname.replace(/^\/+/, "");
+      if (!rawPath) return trimmed;
+      const decodedKey = rawPath
+        .split("/")
+        .map((seg) => {
+          try {
+            return decodeURIComponent(seg);
+          } catch {
+            return seg;
+          }
+        })
+        .join("/");
+      return getCdnSignedUrl(decodedKey, expiresInSeconds);
+    } catch {
+      return trimmed;
+    }
+  }
+
+  return trimmed;
+}
+
+/**
+ * Normalizes any B2/CDN/proxy avatar or media URL to a non-expiring canonical
+ * `/api/media/<key>` URL for safe permanent storage in MongoDB.
+ */
+export function toCanonicalMediaUrl(urlOrKey?: string | null): string {
+  if (!urlOrKey || typeof urlOrKey !== "string") return "";
+  const trimmed = urlOrKey.trim();
+  if (!trimmed || trimmed.startsWith("data:")) return trimmed;
+  if (trimmed.startsWith(CDN_BASE_URL + "/") || trimmed.includes("/api/media/")) {
+    const key = extractB2KeyFromUrl(trimmed);
+    if (key) return getB2MediaUrl(key);
+  }
+  return trimmed;
+}
+
+/**
+ * Returns fresh signed CDN URLs for a user's avatar fields without mutating the DB doc.
+ */
+export function resolveUserAvatarFields<
+  T extends { image?: string | null; imageMd?: string | null; imageSm?: string | null }
+>(doc: T): T {
+  if (!doc || typeof doc !== "object") return doc;
+  const copy: any = { ...doc };
+  if (copy.image) copy.image = resolveDirectCdnUrlIfMediaProxy(copy.image);
+  if (copy.imageMd) copy.imageMd = resolveDirectCdnUrlIfMediaProxy(copy.imageMd);
+  if (copy.imageSm) copy.imageSm = resolveDirectCdnUrlIfMediaProxy(copy.imageSm);
+  return copy;
 }
 
 /**

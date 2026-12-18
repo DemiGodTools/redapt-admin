@@ -72,6 +72,9 @@ export async function GET(
     chapter.comments = resolvedCommentsCount;
     chapter.qnaComments = resolvedQnaCount;
     chapter.likes = Math.max(0, Number(chapter.likes) || 0);
+    if (chapter.cover) {
+      chapter.cover = resolveDirectCdnUrlIfMediaProxy(chapter.cover);
+    }
 
     // ⚡ 2. REAL-WORLD SECURITY CHECK: Data hiding
     const requiredPlan = Number(chapter.for) || 0;

@@ -12,6 +12,7 @@ import { purgeExpiredDeletions } from "@/lib/accountDeletion";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { checkRateLimit, getClientIp, getJwtSigningSecret } from "@/lib/userAuth";
 import { getSystemRemoteConfig } from "@/lib/remoteConfig";
+import { resolveDirectCdnUrlIfMediaProxy, resolveUserAvatarFields } from "@/lib/b2";
 
 const GOOGLE_JWKS = createRemoteJWKSet(
   new URL("https://www.googleapis.com/oauth2/v3/certs")
@@ -347,19 +348,21 @@ export async function POST(req: Request) {
       }
     );
 
-    void Comment.updateMany(
-      { userEmail: user.email },
-      {
-        $set: {
-          by: user._id,
-          userName: user.name,
-          userHandle: user.userId,
-          userImage: user.image,
-        },
-      }
-    ).catch((err) => {
-      console.warn("Could not relink comments on login:", err);
-    });
+    if (isNewUser) {
+      void Comment.updateMany(
+        { userEmail: user.email, by: { $exists: false } },
+        {
+          $set: {
+            by: user._id,
+            userName: user.name,
+            userHandle: user.userId,
+            userImage: user.image,
+          },
+        }
+      ).catch((err) => {
+        console.warn("Could not relink comments on login:", err);
+      });
+    }
 
     // 5. Issue internal JWT with canonical normalized secret
     const jwtSecret = getJwtSigningSecret();
@@ -380,15 +383,6 @@ export async function POST(req: Request) {
         category: "auth",
         title: user.email,
         description: "User logged in and cancelled pending deletion request",
-        performedBy: user.name || user.email,
-        performedByRole: "user",
-      }).catch(() => {});
-    } else {
-      logActivity({
-        action: "USER_LOGIN",
-        category: "auth",
-        title: user.name ? `${user.name} (${user.email})` : user.email,
-        description: "User session authenticated",
         performedBy: user.name || user.email,
         performedByRole: "user",
       }).catch(() => {});
@@ -431,6 +425,31 @@ export async function POST(req: Request) {
         .lean();
 
       userObj = populatedUser || (user.toObject ? user.toObject() : { ...user });
+    }
+    userObj = resolveUserAvatarFields(userObj);
+    if (Array.isArray(userObj.likes)) {
+      userObj.likes = userObj.likes.map((ch: any) =>
+        ch && typeof ch === "object" && ch.cover
+          ? { ...ch, cover: resolveDirectCdnUrlIfMediaProxy(ch.cover) }
+          : ch
+      );
+    }
+    if (Array.isArray(userObj.recentReads)) {
+      userObj.recentReads = userObj.recentReads.map((entry: any) => {
+        if (!entry?.chapter || typeof entry.chapter !== "object") return entry;
+        return {
+          ...entry,
+          chapter: {
+            ...entry.chapter,
+            ...(entry.chapter.cover
+              ? { cover: resolveDirectCdnUrlIfMediaProxy(entry.chapter.cover) }
+              : {}),
+            ...(entry.chapter.media
+              ? { streamUrl: resolveDirectCdnUrlIfMediaProxy(entry.chapter.media) }
+              : {}),
+          },
+        };
+      });
     }
     userObj.isEarlyBadgeLive = remoteConfig.isEarlyBadgeLive;
 

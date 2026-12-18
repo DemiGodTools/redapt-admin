@@ -6,7 +6,7 @@ import { validateAndRollStreak } from "@/lib/streakHelper";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { getAuthenticatedUser } from "@/lib/userAuth";
 import { IS_EARLY_ACCESS_FREE } from "@/lib/verifyUserEntitlement";
-import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import { resolveDirectCdnUrlIfMediaProxy, resolveUserAvatarFields } from "@/lib/b2";
 import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
 import { getSystemRemoteConfig } from "@/lib/remoteConfig";
 
@@ -82,19 +82,26 @@ export async function GET(req: NextRequest) {
       (user as any).recentReads = (user as any).recentReads.map((entry: any) => {
         if (!entry?.chapter || typeof entry.chapter !== "object") return entry;
         const reqPlan = Number(entry.chapter.for) || 0;
+        const resolvedCover = entry.chapter.cover
+          ? resolveDirectCdnUrlIfMediaProxy(entry.chapter.cover)
+          : entry.chapter.cover;
         if (effectivePlan < reqPlan) {
-          return { ...entry, chapter: { ...entry.chapter, media: "", streamUrl: "" } };
+          return {
+            ...entry,
+            chapter: { ...entry.chapter, cover: resolvedCover, media: "", streamUrl: "" },
+          };
         }
         if (entry.chapter.media) {
           return {
             ...entry,
             chapter: {
               ...entry.chapter,
+              cover: resolvedCover,
               streamUrl: resolveDirectCdnUrlIfMediaProxy(entry.chapter.media),
             },
           };
         }
-        return entry;
+        return { ...entry, chapter: { ...entry.chapter, cover: resolvedCover } };
       });
     }
 
@@ -118,7 +125,7 @@ export async function GET(req: NextRequest) {
 
     const remoteConfig = await getSystemRemoteConfig();
     const userObj = {
-      ...user,
+      ...resolveUserAvatarFields(user as any),
       isEarlyBadgeLive: remoteConfig.isEarlyBadgeLive,
     };
 

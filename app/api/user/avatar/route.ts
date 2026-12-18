@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import {
   deleteOldAvatarObjects,
   getB2MediaUrl,
   resolveDirectCdnUrlIfMediaProxy,
+  resolveUserAvatarFields,
   uploadBufferToB2,
 } from "@/lib/b2";
 import { User } from "@/models/User.model";
@@ -86,11 +87,12 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const cdnUrl = resolveDirectCdnUrlIfMediaProxy(getB2MediaUrl(rawKey));
+      // Store permanent non-expiring canonical URL in MongoDB; return fresh signed CDN URL to client
+      const canonicalUrl = getB2MediaUrl(rawKey);
       const setFields = {
-        image: cdnUrl,
-        imageMd: cdnUrl,
-        imageSm: cdnUrl,
+        image: canonicalUrl,
+        imageMd: canonicalUrl,
+        imageSm: canonicalUrl,
       };
       const oldAvatarUrls = [user.image, (user as any).imageMd, (user as any).imageSm];
 
@@ -102,10 +104,19 @@ export async function POST(req: NextRequest) {
         .select(PROFILE_FIELDS)
         .lean();
 
-      deleteOldAvatarObjects(oldAvatarUrls, [cdnUrl]).catch(() => {});
+      after(async () => {
+        await deleteOldAvatarObjects(oldAvatarUrls, [canonicalUrl]).catch(() => {});
+      });
+
+      const cdnUrl = resolveDirectCdnUrlIfMediaProxy(canonicalUrl);
+      const responseUrls = { image: cdnUrl, imageMd: cdnUrl, imageSm: cdnUrl };
 
       return NextResponse.json(
-        { success: true, urls: setFields, user: updated },
+        {
+          success: true,
+          urls: responseUrls,
+          user: updated ? resolveUserAvatarFields(updated as any) : updated,
+        },
         { headers: { "Cache-Control": "private, no-store" } }
       );
     }
@@ -188,18 +199,32 @@ export async function POST(req: NextRequest) {
         );
         return {
           column: item.column,
-          url: resolveDirectCdnUrlIfMediaProxy(url),
+          canonicalUrl: url,
+          cdnUrl: resolveDirectCdnUrlIfMediaProxy(url),
         };
       })
     );
 
     const setFields: Record<string, string> = {};
-    for (const upload of uploads) setFields[upload.column] = upload.url;
+    const responseUrls: Record<string, string> = {};
+    for (const upload of uploads) {
+      setFields[upload.column] = upload.canonicalUrl;
+      responseUrls[upload.column] = upload.cdnUrl;
+    }
 
     // A single variant must still be usable across all avatar sizes.
-    if (!setFields.image) setFields.image = uploads[0].url;
-    if (!setFields.imageMd) setFields.imageMd = setFields.image;
-    if (!setFields.imageSm) setFields.imageSm = setFields.imageMd;
+    if (!setFields.image) {
+      setFields.image = uploads[0].canonicalUrl;
+      responseUrls.image = uploads[0].cdnUrl;
+    }
+    if (!setFields.imageMd) {
+      setFields.imageMd = setFields.image;
+      responseUrls.imageMd = responseUrls.image;
+    }
+    if (!setFields.imageSm) {
+      setFields.imageSm = setFields.imageMd;
+      responseUrls.imageSm = responseUrls.imageMd;
+    }
 
     const oldAvatarUrls = [user.image, (user as any).imageMd, (user as any).imageSm];
 
@@ -211,11 +236,17 @@ export async function POST(req: NextRequest) {
       .select(PROFILE_FIELDS)
       .lean();
 
-    // Fire-and-forget cleanup of replaced B2 avatar objects
-    deleteOldAvatarObjects(oldAvatarUrls, Object.values(setFields)).catch(() => {});
+    // Clean up replaced B2 avatar objects after flushing response
+    after(async () => {
+      await deleteOldAvatarObjects(oldAvatarUrls, Object.values(setFields)).catch(() => {});
+    });
 
     return NextResponse.json(
-      { success: true, urls: setFields, user: updated },
+      {
+        success: true,
+        urls: responseUrls,
+        user: updated ? resolveUserAvatarFields(updated as any) : updated,
+      },
       { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (error: any) {

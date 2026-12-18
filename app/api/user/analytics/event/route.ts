@@ -1,7 +1,7 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { AnalyticsEvent } from "@/models/AnalyticsEvent.model";
-import { getAuthenticatedUser } from "@/lib/userAuth";
+import { checkDistributedRateLimit, getAuthenticatedUser, getClientIp } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -30,43 +30,59 @@ export async function POST(req: NextRequest) {
 
     const authUser = await getAuthenticatedUser(req);
     const userEmail = authUser?.email || undefined;
+    const rateKey = `analytics:${userEmail || getClientIp(req)}`;
+    const rate = await checkDistributedRateLimit(rateKey, 40, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { success: false, message: "Too many events" },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
+
     const platform = typeof body?.platform === "string" ? body.platform.slice(0, 20) : "android";
     const params =
       body?.params && typeof body.params === "object" && !Array.isArray(body.params)
         ? body.params
         : {};
 
-    await connectMongo();
-    await AnalyticsEvent.create({
-      eventName: safeName,
-      userEmail,
-      platform,
-      params,
-    });
-
-    // Optional server-side GA4 Measurement Protocol relay (bypasses client DNS/AdGuard blockers)
     const measurementId = process.env.GA4_MEASUREMENT_ID?.trim();
     const apiSecret = process.env.GA4_API_SECRET?.trim();
-    if (measurementId && apiSecret) {
-      const clientId =
-        typeof body?.clientId === "string" && body.clientId.trim()
-          ? body.clientId.trim().slice(0, 64)
-          : userEmail || "anonymous_mobile";
-      await fetch(
-        `https://www.google-analytics.com/mp/collect?measurement_id=${encodeURIComponent(
-          measurementId
-        )}&api_secret=${encodeURIComponent(apiSecret)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            client_id: clientId,
-            user_id: userEmail,
-            events: [{ name: safeName, params }],
-          }),
+    const clientId =
+      typeof body?.clientId === "string" && body.clientId.trim()
+        ? body.clientId.trim().slice(0, 64)
+        : userEmail || "anonymous_mobile";
+
+    // Offload DB error logging & GA4 relay after response so client never waits
+    after(async () => {
+      try {
+        if (safeName === "audio_error") {
+          await connectMongo();
+          await AnalyticsEvent.create({
+            eventName: safeName,
+            userEmail,
+            platform,
+            params,
+          });
         }
-      ).catch(() => {});
-    }
+
+        if (measurementId && apiSecret) {
+          await fetch(
+            `https://www.google-analytics.com/mp/collect?measurement_id=${encodeURIComponent(
+              measurementId
+            )}&api_secret=${encodeURIComponent(apiSecret)}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                client_id: clientId,
+                user_id: userEmail,
+                events: [{ name: safeName, params }],
+              }),
+            }
+          ).catch(() => {});
+        }
+      } catch {}
+    });
 
     return NextResponse.json({ success: true });
   } catch (err: any) {

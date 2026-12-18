@@ -1,3 +1,5 @@
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+
 export const MAX_COMMENT_LENGTH = 500;
 
 export const COMMENT_USER_PROJECTION =
@@ -66,7 +68,10 @@ export function normalizeCommentsList(
 
       const name = author?.name || c.userName || (isOwner ? "You" : "Anonymous");
       const userId = author?.userId || c.userHandle || (isOwner ? "you" : "user");
-      const image = author?.image || c.userImage || "";
+      const rawImage = author?.image || c.userImage || "";
+      const image = rawImage ? resolveDirectCdnUrlIfMediaProxy(rawImage) : "";
+      const imageMd = author?.imageMd ? resolveDirectCdnUrlIfMediaProxy(author.imageMd) : undefined;
+      const imageSm = author?.imageSm ? resolveDirectCdnUrlIfMediaProxy(author.imageSm) : undefined;
       const profileLevel = author?.profileLevel || 1;
 
       return {
@@ -83,8 +88,8 @@ export function normalizeCommentsList(
           name,
           userId,
           image,
-          imageMd: author?.imageMd,
-          imageSm: author?.imageSm,
+          imageMd,
+          imageSm,
           profileLevel,
           bio: author?.bio,
           profession: author?.profession,

@@ -4,7 +4,7 @@ import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { Series } from "@/models/Series.model";
 import { validateAndRollStreak } from "@/lib/streakHelper";
-import { getB2MediaUrl } from "@/lib/b2";
+import { getB2MediaUrl, resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 import "@/models/Chapter.model";
 
 export const dynamic = "force-dynamic";
@@ -14,9 +14,9 @@ function resolveImageUrl(img?: string | null): string {
   const trimmed = img.trim();
   if (!trimmed) return "";
   if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("data:")) {
-    return trimmed;
+    return resolveDirectCdnUrlIfMediaProxy(trimmed);
   }
-  return getB2MediaUrl(trimmed);
+  return resolveDirectCdnUrlIfMediaProxy(getB2MediaUrl(trimmed));
 }
 
 export async function GET(

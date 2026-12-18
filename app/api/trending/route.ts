@@ -4,6 +4,7 @@ import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Series } from "@/models/Series.model";
 import "@/models/Category.model";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 
 export const dynamic = "force-dynamic";
 
@@ -102,7 +103,7 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
       _id: String(s._id),
       title: String(s.title || ""),
       author: String(s.author || "READAPT"),
-      cover: String(s.cover || ""),
+      cover: resolveDirectCdnUrlIfMediaProxy(String(s.cover || "")),
       type: String(s.type || "normal"),
       for: toPositiveInt(s.for),
       joinedCount: toPositiveInt(s.joinedCount),
@@ -124,7 +125,7 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
         _id: String(ch._id),
         title: String(ch.title || ""),
         author: String(ch.author || "READAPT"),
-        cover: String(ch.cover || ""),
+        cover: resolveDirectCdnUrlIfMediaProxy(String(ch.cover || "")),
         type: String(ch.type || "pdf"),
         for: toPositiveInt(ch.for),
         category: categoryObj,

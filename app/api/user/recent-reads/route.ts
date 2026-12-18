@@ -55,6 +55,9 @@ export async function GET(req: NextRequest) {
       .filter((r: any) => Boolean(r.chapter && typeof r.chapter === "object"))
       .map((r: any) => {
         const ch = { ...r.chapter };
+        if (ch.cover) {
+          ch.cover = resolveDirectCdnUrlIfMediaProxy(ch.cover);
+        }
         const reqPlan = Number(ch.for) || 0;
         if (effectivePlan < reqPlan) {
           ch.media = "";

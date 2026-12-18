@@ -108,10 +108,34 @@ export async function GET(
       Number(series.joinedCount) || 0
     );
 
+    if (series.cover) {
+      series.cover = resolveDirectCdnUrlIfMediaProxy(series.cover);
+    }
+
+    if (series.recommendationBookId && typeof series.recommendationBookId === "object") {
+      if (series.recommendationBookId.cover) {
+        series.recommendationBookId.cover = resolveDirectCdnUrlIfMediaProxy(
+          series.recommendationBookId.cover
+        );
+      }
+      if (series.recommendationBookId.media) {
+        series.recommendationBookId.streamUrl = resolveDirectCdnUrlIfMediaProxy(
+          series.recommendationBookId.media
+        );
+      }
+    }
+
     if (Array.isArray(series.chapters)) {
-      series.items = (series.chapters as ISeriesContent[]).sort(
-        (a, b) => a.order - b.order
-      );
+      series.items = (series.chapters as ISeriesContent[])
+        .map((entry: any) => {
+          const content = entry?.content;
+          if (content && typeof content === "object") {
+            if (content.cover) content.cover = resolveDirectCdnUrlIfMediaProxy(content.cover);
+            if (content.media) content.streamUrl = resolveDirectCdnUrlIfMediaProxy(content.media);
+          }
+          return entry;
+        })
+        .sort((a, b) => a.order - b.order);
     }
 
     const payload = {

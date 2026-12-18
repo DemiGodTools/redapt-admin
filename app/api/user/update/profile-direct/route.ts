@@ -1,8 +1,13 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { getAuthenticatedUser } from "@/lib/userAuth";
-import { deleteOldAvatarObjects, resolveDirectCdnUrlIfMediaProxy, uploadBufferToB2 } from "@/lib/b2";
+import {
+  deleteOldAvatarObjects,
+  resolveDirectCdnUrlIfMediaProxy,
+  resolveUserAvatarFields,
+  uploadBufferToB2,
+} from "@/lib/b2";
 
 const PROFILE_FIELDS =
   "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
@@ -38,7 +43,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let finalUrl = image;
+    let canonicalUrl = image;
     const match = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
     if (match) {
       try {
@@ -51,7 +56,7 @@ export async function POST(req: NextRequest) {
           mime,
           "profiles"
         );
-        finalUrl = resolveDirectCdnUrlIfMediaProxy(url);
+        canonicalUrl = url;
       } catch {
         // Fallback to storing data URI if B2 upload fails
       }
@@ -61,9 +66,9 @@ export async function POST(req: NextRequest) {
       { email: userEmail },
       {
         $set: {
-          image: finalUrl,
-          imageMd: finalUrl,
-          imageSm: finalUrl,
+          image: canonicalUrl,
+          imageMd: canonicalUrl,
+          imageSm: canonicalUrl,
           updatedAt: new Date(),
         },
       },
@@ -81,16 +86,19 @@ export async function POST(req: NextRequest) {
 
     const user = await User.findById(prevUser._id).select(PROFILE_FIELDS).lean();
 
-    deleteOldAvatarObjects(
-      [prevUser.image, prevUser.imageMd, prevUser.imageSm],
-      [finalUrl]
-    ).catch(() => {});
+    after(async () => {
+      await deleteOldAvatarObjects(
+        [prevUser.image, prevUser.imageMd, prevUser.imageSm],
+        [canonicalUrl]
+      ).catch(() => {});
+    });
 
+    const signedUrl = resolveDirectCdnUrlIfMediaProxy(canonicalUrl);
     return NextResponse.json({
       success: true,
-      url: finalUrl,
-      urls: { image: finalUrl, imageMd: finalUrl, imageSm: finalUrl },
-      user,
+      url: signedUrl,
+      urls: { image: signedUrl, imageMd: signedUrl, imageSm: signedUrl },
+      user: user ? resolveUserAvatarFields(user as any) : user,
     });
   } catch (error) {
     console.error("Profile direct upload error:", error);
