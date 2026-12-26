@@ -6,6 +6,7 @@ import { User } from "@/models/User.model";
 import connectMongo from "@/lib/connectMongo";
 import { ISeriesContent } from "@/types/Series";
 import { checkDistributedRateLimit, getClientIp } from "@/lib/userAuth";
+import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 import { getB2MediaUrl, resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 import "@/models/Question.model";
 import "@/models/Category.model";
@@ -58,20 +59,21 @@ export async function GET(
 
     const seriesObjectId = new Types.ObjectId(id);
 
-    // Fetch series (without heavy joinedBy array) + top 5 active member avatars via compound index.
+    // Fetch entitlement, series (without heavy joinedBy array), and top 5 active member avatars in parallel.
     // Trusts atomic Series.joinedCount instead of scanning User.countDocuments on every read.
-    const [series, recentMembers]: [any, any[]] = await Promise.all([
+    const [authResult, series, recentMembers]: [any, any, any[]] = await Promise.all([
+      getVerifiedUserAndEntitlement(req),
       Series.findById(seriesObjectId)
         .select("-joinedBy")
         .populate({ path: "category", select: "name", strictPopulate: false })
         .populate({
           path: "chapters.content",
-          select: "title cover type for author media total questions series likes commentsCount qnaCommentsCount",
+          select: "title cover type for author total questions series likes commentsCount qnaCommentsCount",
           strictPopulate: false,
         })
         .populate({
           path: "recommendationBookId",
-          select: "title cover type for author media total category series likes commentsCount qnaCommentsCount",
+          select: "title cover type for author total category series likes commentsCount qnaCommentsCount",
           strictPopulate: false,
         })
         .lean(),
@@ -84,6 +86,8 @@ export async function GET(
         .limit(PREVIEW_MEMBERS_LIMIT)
         .lean(),
     ]);
+
+    const userPlan = Number(authResult?.effectivePlan) || 0;
 
     if (!series) {
       return NextResponse.json(
@@ -118,26 +122,35 @@ export async function GET(
           series.recommendationBookId.cover
         );
       }
-      if (series.recommendationBookId.media) {
-        series.recommendationBookId.streamUrl = resolveDirectCdnUrlIfMediaProxy(
-          series.recommendationBookId.media
-        );
-      }
+      // Never leak raw media/streamUrl on list/overview responses
+      delete series.recommendationBookId.media;
+      delete series.recommendationBookId.streamUrl;
+      series.recommendationBookId.isLocked =
+        (Number(series.recommendationBookId.for) || 0) > userPlan;
     }
 
     if (Array.isArray(series.chapters)) {
-      series.items = (series.chapters as ISeriesContent[])
+      const sortedEntries = (series.chapters as ISeriesContent[])
         .map((entry: any) => {
           const content = entry?.content;
           if (content && typeof content === "object") {
             if (content.cover) content.cover = resolveDirectCdnUrlIfMediaProxy(content.cover);
-            if (content.media) content.streamUrl = resolveDirectCdnUrlIfMediaProxy(content.media);
+            // Queue items must never expose paid/protected media URLs; client fetches /chapter/:id on open
+            delete content.media;
+            delete content.streamUrl;
+            content.isLocked = (Number(content.for) || 0) > userPlan;
+            content.order = Number(entry?.order ?? 0);
           }
           return entry;
         })
-        .sort((a, b) => a.order - b.order);
+        .sort((a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0));
+
+      // Keep both chapters and items sorted by order for consistent client reads
+      series.chapters = sortedEntries;
+      series.items = sortedEntries;
     }
 
+    const hasAuthHeader = Boolean(req.headers.get("authorization") || req.headers.get("Authorization"));
     const payload = {
       success: true,
       data: series,
@@ -148,7 +161,9 @@ export async function GET(
     const commonHeaders = {
       "Content-Type": "application/json; charset=utf-8",
       ETag: etag,
-      "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120",
+      "Cache-Control": hasAuthHeader
+        ? "private, no-store"
+        : "public, s-maxage=30, stale-while-revalidate=120",
     };
 
     const clientEtag = req.headers.get("if-none-match");

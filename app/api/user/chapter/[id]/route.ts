@@ -9,6 +9,7 @@ import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Question } from "@/models/Question.model";
+import { Series } from "@/models/Series.model";
 import { User } from "@/models/User.model";
 import { IS_EARLY_ACCESS_FREE, getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
@@ -40,12 +41,15 @@ export async function GET(
           strictPopulate: false,
           populate: {
             path: "chapters.content",
-            select: "-lyrics -transcript -toc -questions -comments -qnaComments",
+            select: "-media -streamUrl -lyrics -transcript -toc -questions -comments -qnaComments",
             strictPopulate: false,
           },
         })
         .lean()
-        .catch(() => Chapter.findById(id).lean()),
+        .catch((popErr) => {
+          console.error("Chapter populate failed, falling back to lean doc:", popErr);
+          return Chapter.findById(id).lean();
+        }),
     ]);
 
     const { user, effectivePlan } = authResult;
@@ -79,6 +83,55 @@ export async function GET(
     } else if (chapter.media) {
       // Direct signed CDN URL bypasses Vercel 307 hop on playback & Range seeks
       chapter.streamUrl = resolveDirectCdnUrlIfMediaProxy(chapter.media);
+    }
+
+    // Fallback: if a chapter doc has series=null in DB even though a Series references it,
+    // resolve the owning Series using the indexed chapters.content field so opening from
+    // History / Liked / Continue Reading always shows Next Chapters consistently.
+    if (!chapter.series && chapter._id) {
+      try {
+        const ownerSeries: any = await Series.findOne({
+          "chapters.content": chapter._id,
+        })
+          .select("-joinedBy")
+          .populate({
+            path: "chapters.content",
+            select: "-media -streamUrl -lyrics -transcript -toc -questions -comments -qnaComments",
+            strictPopulate: false,
+          })
+          .lean();
+        if (ownerSeries) {
+          chapter.series = ownerSeries;
+        }
+      } catch (seriesFallbackErr) {
+        console.warn("Series fallback lookup failed:", seriesFallbackErr);
+      }
+    }
+
+    // Sanitize and sort populated series queue items:
+    // - Never expose media/streamUrl for sibling chapters (prevents paid content leaks)
+    // - Resolve direct CDN cover URLs
+    // - Sort both series.chapters and series.items by order
+    // - Attach server-computed isLocked flag
+    if (chapter.series && typeof chapter.series === "object" && Array.isArray(chapter.series.chapters)) {
+      const sortedQueue = chapter.series.chapters
+        .map((entry: any) => {
+          const content = entry?.content;
+          if (content && typeof content === "object") {
+            if (content.cover) {
+              content.cover = resolveDirectCdnUrlIfMediaProxy(content.cover);
+            }
+            delete content.media;
+            delete content.streamUrl;
+            content.isLocked = (Number(content.for) || 0) > userPlan;
+            content.order = Number(entry?.order ?? 0);
+          }
+          return entry;
+        })
+        .sort((a: any, b: any) => (Number(a?.order) || 0) - (Number(b?.order) || 0));
+
+      chapter.series.chapters = sortedQueue;
+      chapter.series.items = sortedQueue;
     }
 
     // Ensure lyrics & transcript are always synchronized and available
