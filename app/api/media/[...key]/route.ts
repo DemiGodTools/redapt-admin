@@ -143,7 +143,8 @@ export async function GET(
     });
 
     const response = NextResponse.redirect(cdnUrl, 307);
-    response.headers.set("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=60");
+    // Signed CDN URL is valid for 6h; cache the 307 at edge for 30 min to avoid repeated cold starts
+    response.headers.set("Cache-Control", "public, max-age=1800, s-maxage=1800, stale-while-revalidate=300");
     return response;
   } catch (error) {
     console.error("Media stream redirect error:", error);
