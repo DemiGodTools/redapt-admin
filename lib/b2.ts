@@ -69,7 +69,10 @@ function getCdnSigningSecret(): string {
  */
 export function getCdnSignedUrl(key: string, expiresInSeconds: number = 21600): string {
   const cleanKey = key.replace(/^\/+/, "");
-  const exp = String(Date.now() + expiresInSeconds * 1000);
+  // Bucket expiration into coarse UTC windows (e.g., 6h) so URLs and ETags stay
+  // byte-identical across requests/users instead of busting cache every millisecond.
+  const bucketMs = Math.max(60, expiresInSeconds) * 1000;
+  const exp = String(Math.ceil(Date.now() / bucketMs) * bucketMs + bucketMs);
   const sig = crypto
     .createHmac("sha256", getCdnSigningSecret())
     .update(`${cleanKey}:${exp}`)
@@ -278,6 +281,7 @@ export async function uploadBufferToB2(
       Key: key,
       Body: buffer,
       ContentType: contentType,
+      CacheControl: "public, max-age=31536000, immutable",
     })
   );
 

@@ -101,10 +101,19 @@ export async function GET(
           const headers: Record<string, string> = {
             "Content-Type": contentType,
             "Cache-Control":
-              "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400",
-            "CDN-Cache-Control": "public, s-maxage=2592000",
-            "Vercel-CDN-Cache-Control": "public, s-maxage=2592000",
+              "public, max-age=31536000, s-maxage=31536000, immutable",
+            "CDN-Cache-Control": "public, s-maxage=31536000, immutable",
+            "Vercel-CDN-Cache-Control": "public, s-maxage=31536000, immutable",
+            "Access-Control-Allow-Origin": "*",
           };
+          const etag = b2Res.headers.get("etag");
+          if (etag) {
+            headers["ETag"] = etag;
+          }
+          const lastModified = b2Res.headers.get("last-modified");
+          if (lastModified) {
+            headers["Last-Modified"] = lastModified;
+          }
           if (upstreamLength > 0) {
             headers["Content-Length"] = String(upstreamLength);
           }

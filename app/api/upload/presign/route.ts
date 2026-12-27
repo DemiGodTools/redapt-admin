@@ -52,10 +52,12 @@ export async function POST(req: NextRequest) {
     const uniqueSuffix = crypto.randomBytes(4).toString("hex");
     const key = `${cleanFolder}/${Date.now()}-${uniqueSuffix}-${sanitizedName}`;
 
+    const cacheControl = "public, max-age=31536000, immutable";
     const command = new PutObjectCommand({
       Bucket: B2_BUCKET,
       Key: key,
       ContentType: cleanContentType,
+      CacheControl: cacheControl,
     });
 
     // 30-minute validity for large file uploads
@@ -67,6 +69,7 @@ export async function POST(req: NextRequest) {
       uploadUrl,
       publicUrl,
       key,
+      cacheControl,
     });
   } catch (error: any) {
     console.error("Presign error:", error);
