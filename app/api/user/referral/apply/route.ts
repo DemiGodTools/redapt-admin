@@ -56,14 +56,28 @@ export async function POST(req: NextRequest) {
           success: false,
           message: `Too many attempts. Please try again in ${rateCheck.resetSeconds}s.`,
         },
-        { status: 429 }
+        {
+          status: 429,
+          headers: { "Retry-After": String(rateCheck.resetSeconds) },
+        }
       );
     }
 
     await connectMongo();
 
-    // 1. Fetch current referee user
-    const referee = await User.findOne({ email: userEmail });
+    // 1. Fetch referee and referrer in parallel with slim projections
+    const [referee, referrer] = await Promise.all([
+      User.findOne({ email: userEmail })
+        .select("_id name email userId hasRedeemedReferral referredBy isProfileCompleted")
+        .lean(),
+      User.findOne({
+        referralCode: cleanCode,
+        deletionStatus: { $ne: "PENDING_DELETION" },
+      })
+        .select("_id name email userId referralCode referredBy image imageSm")
+        .lean(),
+    ]);
+
     if (!referee) {
       return NextResponse.json(
         { success: false, message: "User not found." },
@@ -79,12 +93,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Find the referrer
-    const referrer = await User.findOne({
-      referralCode: cleanCode,
-      deletionStatus: { $ne: "PENDING_DELETION" },
-    });
-
+    // 3. Validate referrer exists
     if (!referrer) {
       return NextResponse.json(
         { success: false, message: "Invalid referral code. Please check and try again." },
@@ -129,16 +138,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Update referee
-    referee.referredBy = referrer._id;
-    referee.hasRedeemedReferral = true;
-    await referee.save();
-
-    // Atomically increment referrer counter cache
-    await User.updateOne(
-      { _id: referrer._id },
-      { $inc: { totalReferralsCount: 1 } }
-    );
+    // Update referee and increment referrer counter cache in parallel
+    await Promise.all([
+      User.updateOne(
+        { _id: referee._id },
+        { $set: { referredBy: referrer._id, hasRedeemedReferral: true } }
+      ),
+      User.updateOne(
+        { _id: referrer._id },
+        { $inc: { totalReferralsCount: 1 } }
+      ),
+    ]);
 
     // Activity log
     logActivity({

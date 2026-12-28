@@ -29,7 +29,7 @@ export async function GET(
 
     const [authResult, chapter] = await Promise.all([
       getVerifiedUserAndEntitlement(req),
-      Chapter.findById(id).select("media for type").lean(),
+      Chapter.findById(id).select("media streamUrl duration title for type").lean(),
     ]);
 
     if (!chapter) {
@@ -47,14 +47,18 @@ export async function GET(
       );
     }
 
-    const rawMedia = String((chapter as any).media || "").trim();
+    const rawMedia = String((chapter as any).streamUrl || (chapter as any).media || "").trim();
     const streamUrl = rawMedia ? resolveDirectCdnUrlIfMediaProxy(rawMedia) : "";
+    const duration = Number((chapter as any).duration) || 0;
+    const title = String((chapter as any).title || "");
 
     return NextResponse.json(
       {
         success: true,
         streamUrl,
-        media: rawMedia,
+        media: String((chapter as any).media || rawMedia).trim(),
+        duration,
+        title,
       },
       {
         headers: {

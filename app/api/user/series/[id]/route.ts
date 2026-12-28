@@ -68,12 +68,12 @@ export async function GET(
         .populate({ path: "category", select: "name", strictPopulate: false })
         .populate({
           path: "chapters.content",
-          select: "title cover type for author total questions series likes commentsCount qnaCommentsCount",
+          select: "title cover type for author total questions series media streamUrl likes commentsCount qnaCommentsCount",
           strictPopulate: false,
         })
         .populate({
           path: "recommendationBookId",
-          select: "title cover type for author total category series likes commentsCount qnaCommentsCount",
+          select: "title cover type for author total category series media streamUrl likes commentsCount qnaCommentsCount",
           strictPopulate: false,
         })
         .lean(),
@@ -122,11 +122,17 @@ export async function GET(
           series.recommendationBookId.cover
         );
       }
-      // Never leak raw media/streamUrl on list/overview responses
+      const reqPlan = Number(series.recommendationBookId.for) || 0;
+      const rawMedia = String(
+        series.recommendationBookId.streamUrl || series.recommendationBookId.media || ""
+      ).trim();
       delete series.recommendationBookId.media;
-      delete series.recommendationBookId.streamUrl;
-      series.recommendationBookId.isLocked =
-        (Number(series.recommendationBookId.for) || 0) > userPlan;
+      if (userPlan >= reqPlan && rawMedia) {
+        series.recommendationBookId.streamUrl = resolveDirectCdnUrlIfMediaProxy(rawMedia);
+      } else {
+        delete series.recommendationBookId.streamUrl;
+      }
+      series.recommendationBookId.isLocked = reqPlan > userPlan;
     }
 
     if (Array.isArray(series.chapters)) {
@@ -135,10 +141,15 @@ export async function GET(
           const content = entry?.content;
           if (content && typeof content === "object") {
             if (content.cover) content.cover = resolveDirectCdnUrlIfMediaProxy(content.cover);
-            // Queue items must never expose paid/protected media URLs; client fetches /chapter/:id on open
+            const reqPlan = Number(content.for) || 0;
+            const rawMedia = String(content.streamUrl || content.media || "").trim();
             delete content.media;
-            delete content.streamUrl;
-            content.isLocked = (Number(content.for) || 0) > userPlan;
+            if (userPlan >= reqPlan && rawMedia) {
+              content.streamUrl = resolveDirectCdnUrlIfMediaProxy(rawMedia);
+            } else {
+              delete content.streamUrl;
+            }
+            content.isLocked = reqPlan > userPlan;
             content.order = Number(entry?.order ?? 0);
           }
           return entry;

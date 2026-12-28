@@ -70,7 +70,7 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
       $or: [{ series: null }, { series: { $exists: false } }],
     })
       .select(
-        "_id title author cover type for category likes comments commentsCount qnaCommentsCount updatedAt"
+        "_id title author cover type for category media streamUrl likes comments commentsCount qnaCommentsCount updatedAt"
       )
       .sort({ likes: -1, updatedAt: -1 })
       .limit(40)
@@ -121,13 +121,19 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
           ? { _id: String(ch.category._id), name: String(ch.category.name) }
           : null;
 
+      const reqPlan = toPositiveInt(ch.for);
+      const rawMedia = String(ch.streamUrl || ch.media || "").trim();
+
       return {
         _id: String(ch._id),
         title: String(ch.title || ""),
         author: String(ch.author || "READAPT"),
         cover: resolveDirectCdnUrlIfMediaProxy(String(ch.cover || "")),
+        ...(reqPlan === 0 && rawMedia
+          ? { streamUrl: resolveDirectCdnUrlIfMediaProxy(rawMedia) }
+          : {}),
         type: String(ch.type || "pdf"),
-        for: toPositiveInt(ch.for),
+        for: reqPlan,
         category: categoryObj,
         categoryName: categoryObj?.name || "",
         likes,

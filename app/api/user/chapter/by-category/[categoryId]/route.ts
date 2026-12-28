@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 
 interface Params {
   params: Promise<{
@@ -28,20 +29,38 @@ export async function GET(req: Request, { params }: Params) {
     const limit =
       Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 60) : 24;
 
-    // Lightweight projection: never leak media/streamUrl or dump lyrics/transcript/toc
-    const chapters = await Chapter.find({
-      category: categoryId,
-    })
-      .select("title author cover type for total category series likes commentsCount qnaCommentsCount isTrending updatedAt createdAt")
-      .populate({ path: "series", select: "_id title type", strictPopulate: false })
-      .sort({ updatedAt: -1 })
-      .limit(limit)
-      .lean();
+    const hasAuthHeader = Boolean(
+      req.headers.get("authorization") || req.headers.get("Authorization")
+    );
 
-    const mappedChapters = chapters.map((c: any) => ({
-      ...c,
-      cover: c.cover ? resolveDirectCdnUrlIfMediaProxy(c.cover) : c.cover,
-    }));
+    // Fetch entitlement in parallel so entitled users receive direct signed CDN streamUrl
+    // while keeping public unauthenticated responses safe (only free for===0 chapters get streamUrl).
+    const [authResult, chapters] = await Promise.all([
+      getVerifiedUserAndEntitlement(req),
+      Chapter.find({
+        category: categoryId,
+      })
+        .select("title author cover type for total category series likes commentsCount qnaCommentsCount media streamUrl isTrending updatedAt createdAt")
+        .populate({ path: "series", select: "_id title type", strictPopulate: false })
+        .sort({ updatedAt: -1 })
+        .limit(limit)
+        .lean(),
+    ]);
+
+    const userPlan = Number(authResult?.effectivePlan) || 0;
+    const mappedChapters = chapters.map((c: any) => {
+      const reqPlan = Number(c.for) || 0;
+      const canStream = userPlan >= reqPlan;
+      const rawMedia = String(c.streamUrl || c.media || "").trim();
+      const { media: _media, streamUrl: _streamUrl, ...rest } = c;
+      return {
+        ...rest,
+        cover: c.cover ? resolveDirectCdnUrlIfMediaProxy(c.cover) : c.cover,
+        ...(canStream && rawMedia
+          ? { streamUrl: resolveDirectCdnUrlIfMediaProxy(rawMedia) }
+          : {}),
+      };
+    });
 
     return NextResponse.json(
       {
@@ -51,7 +70,13 @@ export async function GET(req: Request, { params }: Params) {
           chapters: mappedChapters,
         },
       },
-      { headers: { "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300" } }
+      {
+        headers: {
+          "Cache-Control": hasAuthHeader
+            ? "private, no-store"
+            : "public, s-maxage=60, stale-while-revalidate=300",
+        },
+      }
     );
   } catch (err) {
     console.error("Get Chapters By Category Error:", err);

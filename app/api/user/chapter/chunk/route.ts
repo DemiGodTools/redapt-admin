@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { Chapter } from "@/models/Chapter.model";
 import connectMongo from "@/lib/connectMongo";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 
 const LIMIT = 15;
 
@@ -12,7 +14,8 @@ export async function GET(req: Request) {
     const page = Math.max(Number(searchParams.get("page")) || 1, 1);
     const skip = (page - 1) * LIMIT;
 
-    const [chapters, total] = await Promise.all([
+    const [authResult, chapters, total] = await Promise.all([
+      getVerifiedUserAndEntitlement(req),
       Chapter.find()
         .select("-lyrics -transcript -toc -sources -comments -qnaComments -questions")
         .sort({ updatedAt: -1 })
@@ -23,15 +26,37 @@ export async function GET(req: Request) {
       Chapter.countDocuments(),
     ]);
 
-    return NextResponse.json({
-      success: true,
-      data: {
-        page,
-        limit: LIMIT,
-        hasMore: skip + chapters.length < total,
-        chapters,
-      },
+    const userPlan = Number(authResult?.effectivePlan) || 0;
+    const mappedChapters = (chapters as any[]).map((ch) => {
+      const reqPlan = Number(ch.for) || 0;
+      const canStream = userPlan >= reqPlan;
+      const rawMedia = String(ch.streamUrl || ch.media || "").trim();
+      const next: any = {
+        ...ch,
+        ...(ch.cover ? { cover: resolveDirectCdnUrlIfMediaProxy(ch.cover) } : {}),
+        ...(ch.image ? { image: resolveDirectCdnUrlIfMediaProxy(ch.image) } : {}),
+      };
+      if (canStream && rawMedia) {
+        next.streamUrl = resolveDirectCdnUrlIfMediaProxy(rawMedia);
+      } else {
+        delete next.media;
+        delete next.streamUrl;
+      }
+      return next;
     });
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          page,
+          limit: LIMIT,
+          hasMore: skip + mappedChapters.length < total,
+          chapters: mappedChapters,
+        },
+      },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
   } catch (err) {
     console.error("Latest Chapters Error:", err);
     return NextResponse.json(

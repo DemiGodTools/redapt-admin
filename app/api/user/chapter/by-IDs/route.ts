@@ -5,6 +5,7 @@ import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 
 interface ByIdsBody {
   ids: string[];
@@ -55,21 +56,36 @@ export async function POST(req: Request) {
     const mappedChapters = chapters.map((c: any) => {
       const legacyLen = Array.isArray(c.comments) ? c.comments.length : 0;
       const commentsCount = Math.max(Number(c.commentsCount) || 0, legacyLen);
+      const rawSource = String(c.streamUrl || c.media || "").trim();
+      const resolvedStreamUrl = rawSource ? resolveDirectCdnUrlIfMediaProxy(rawSource) : "";
+      const resolvedCover = c.cover ? resolveDirectCdnUrlIfMediaProxy(c.cover) : c.cover;
+
       if (isCardMode) {
         return {
           ...c,
+          cover: resolvedCover,
+          ...(resolvedStreamUrl ? { streamUrl: resolvedStreamUrl } : {}),
           commentsCount,
           comments: commentsCount,
           likes: Math.max(0, Number(c.likes) || 0),
         };
       }
-      const lyricsVal = c.lyrics || c.transcript || "";
-      return {
+      const rawLyrics = typeof c.lyrics === "string" ? c.lyrics : "";
+      const rawTranscript = typeof c.transcript === "string" ? c.transcript : "";
+      const canonicalLyrics = rawLyrics || rawTranscript;
+      const copy: any = {
         ...c,
+        cover: resolvedCover,
+        ...(resolvedStreamUrl ? { streamUrl: resolvedStreamUrl } : {}),
         commentsCount,
-        lyrics: lyricsVal,
-        transcript: lyricsVal,
+        lyrics: canonicalLyrics,
       };
+      if (rawTranscript && rawTranscript !== canonicalLyrics) {
+        copy.transcript = rawTranscript;
+      } else {
+        delete copy.transcript;
+      }
+      return copy;
     });
 
     return NextResponse.json({
