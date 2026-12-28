@@ -76,9 +76,11 @@ export async function uploadFileSmart(
   const isPdf =
     file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
   const DIRECT_UPLOAD_THRESHOLD = 3.5 * 1024 * 1024; // 3.5 MB
+  const IMAGE_COMPRESS_THRESHOLD = 150 * 1024; // 150 KB
+  const isImage = OPTIMIZABLE_CLIENT_IMAGE_TYPES.has((file.type || "").toLowerCase().trim());
   const uploadTarget = isPdf
     ? await import("./pdfLinearizer").then((m) => m.linearizePdfInBrowser(file))
-    : file.size > DIRECT_UPLOAD_THRESHOLD
+    : isImage && file.size > IMAGE_COMPRESS_THRESHOLD
       ? await optimizeImageInBrowser(file, folder)
       : file;
 

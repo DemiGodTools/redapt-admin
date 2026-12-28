@@ -115,7 +115,7 @@ export async function getB2MediaDownloadAuthToken(): Promise<string | null> {
         },
         body: JSON.stringify({
           bucketId,
-          fileNamePrefix: "media/",
+          fileNamePrefix: "", // Covers all 7 prefixes (media/, covers/, banners/, series/, profiles/, categories/, notifications/)
           validDurationInSeconds: B2_DL_TOKEN_VALID_SECONDS,
         }),
       });
@@ -163,7 +163,7 @@ export function buildWorkerlessB2CdnUrlSync(
   if (token) {
     const rawKey = extractB2KeyFromUrl(trimmed);
     const key = rawKey ? rawKey.replace(/^file\/[^/]+\//, "") : null;
-    if (key && key.startsWith("media/")) {
+    if (key) {
       const encodedKey = key
         .split("/")
         .map((seg) => {
@@ -202,10 +202,19 @@ function getCdnSigningSecret(): string {
 }
 
 /**
- * Generates an expiring HMAC-signed URL served through Cloudflare Worker CDN (cdn.373767.xyz)
+ * Generates an expiring URL served through Cloudflare.
+ * When a cached B2 download auth token is warm, routes directly through the workerless
+ * Orange-Cloud CNAME (`b2cdn.373767.xyz`, 250ms TTFB, $0 B2 Bandwidth Alliance egress).
+ * Falls back cleanly to the HMAC-signed Worker URL (`cdn.373767.xyz`) if cold.
  */
 export function getCdnSignedUrl(key: string, expiresInSeconds: number = 21600): string {
   const cleanKey = key.replace(/^\/+/, "");
+  const encodedKey = cleanKey.split("/").map(encodeURIComponent).join("/");
+
+  if (cachedB2MediaAuth && cachedB2MediaAuth.expiresAt > Date.now()) {
+    return `${B2_CDN_BASE_URL}/file/${B2_BUCKET}/${encodedKey}?Authorization=${encodeURIComponent(cachedB2MediaAuth.token)}`;
+  }
+
   // Bucket expiration into coarse UTC windows (e.g., 6h) so URLs and ETags stay
   // byte-identical across requests/users instead of busting cache every millisecond.
   const bucketMs = Math.max(60, expiresInSeconds) * 1000;
@@ -214,7 +223,6 @@ export function getCdnSignedUrl(key: string, expiresInSeconds: number = 21600): 
     .createHmac("sha256", getCdnSigningSecret())
     .update(`${cleanKey}:${exp}`)
     .digest("hex");
-  const encodedKey = cleanKey.split("/").map(encodeURIComponent).join("/");
   return `${CDN_BASE_URL}/${encodedKey}?exp=${exp}&sig=${sig}`;
 }
 
