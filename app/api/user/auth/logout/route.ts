@@ -16,7 +16,7 @@ export async function POST(req: Request) {
     }
 
     await connectMongo();
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select("_id name email").lean();
     if (user) {
       await User.collection.updateOne(
         { _id: user._id },

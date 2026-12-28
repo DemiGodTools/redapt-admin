@@ -33,7 +33,6 @@ const ChapterSchema = new Schema<IChapter>(
       type: Schema.Types.ObjectId,
       ref: "Category",
       required: true,
-      index: true,
     },
     subCategory: {
       type: Schema.Types.ObjectId,

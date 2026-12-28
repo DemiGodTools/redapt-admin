@@ -173,6 +173,17 @@ export async function GET(req: NextRequest) {
         },
         { $sort: { likes: -1, updatedAt: -1 } },
         { $limit: needed },
+        {
+          $project: {
+            lyrics: 0,
+            transcript: 0,
+            toc: 0,
+            sources: 0,
+            comments: 0,
+            qnaComments: 0,
+            questions: 0,
+          },
+        },
       ]);
 
       if (topLikedChapters.length) {

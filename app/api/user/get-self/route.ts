@@ -39,7 +39,7 @@ export async function GET(req: NextRequest) {
         ],
         strictPopulate: false,
       })
-      .select("-__v")
+      .select("-__v -deletionToken -lastSyncBatchId")
       .lean();
 
     if (!user) {

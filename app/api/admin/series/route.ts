@@ -15,6 +15,7 @@ export async function GET() {
     await connectMongo();
     const [rawSeries, b2Data] = await Promise.all([
       Series.find({})
+        .select("-joinedBy")
         .populate("category", "name")
         .populate("subCategory", "name")
         .populate("recommendationBookId", "title cover media")

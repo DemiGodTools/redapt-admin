@@ -9,6 +9,8 @@ const ThoughtSchema = new Schema<IThought>(
   { timestamps: true }
 );
 
+ThoughtSchema.index({ updatedAt: -1 });
+
 export const Thought =
   models.Thought || model<IThought>("Thought", ThoughtSchema);
 

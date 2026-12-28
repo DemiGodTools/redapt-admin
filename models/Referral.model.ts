@@ -19,14 +19,12 @@ const ReferralSchema = new Schema<IReferral>(
       type: Schema.Types.ObjectId,
       ref: "User",
       required: true,
-      index: true,
     },
     referee: {
       type: Schema.Types.ObjectId,
       ref: "User",
       required: true,
       unique: true, // One successful referral per user (strictly enforced)
-      index: true,
     },
     refereeName: {
       type: String,

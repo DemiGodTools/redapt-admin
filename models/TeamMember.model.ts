@@ -29,4 +29,6 @@ const TeamMemberSchema = new Schema(
   { timestamps: true }
 );
 
+TeamMemberSchema.index({ createdAt: -1 });
+
 export const TeamMember = models.TeamMember || model("TeamMember", TeamMemberSchema);

@@ -10,7 +10,7 @@ export async function GET() {
   try {
     await connectMongo();
     // Password select nahi kar rahe security ke liye
-    const members = await TeamMember.find({}).sort({ createdAt: -1 });
+    const members = await TeamMember.find({}).sort({ createdAt: -1 }).lean();
     return NextResponse.json({ success: true, data: members });
   } catch (error: any) {
     return NextResponse.json({ success: false, message: error.message }, { status: 500 });

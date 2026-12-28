@@ -15,7 +15,6 @@ const SystemConfigSchema = new Schema(
       type: String,
       required: true,
       unique: true,
-      index: true,
     },
     value: {
       type: Schema.Types.Mixed,

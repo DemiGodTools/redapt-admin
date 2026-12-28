@@ -11,8 +11,8 @@ const AnalyticsEventSchema = new Schema(
   { versionKey: false }
 );
 
-// Auto-expire raw analytics events after 90 days to keep MongoDB storage lean
-AnalyticsEventSchema.index({ createdAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60 });
+// Auto-expire raw analytics events after 30 days to keep M0 512 MB storage lean
+AnalyticsEventSchema.index({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 60 * 60 });
 
 export const AnalyticsEvent =
   models.AnalyticsEvent || model("AnalyticsEvent", AnalyticsEventSchema);

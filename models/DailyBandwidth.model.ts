@@ -25,7 +25,7 @@ export interface IDailyBandwidth extends Document {
 
 const DailyBandwidthSchema = new Schema<IDailyBandwidth>(
   {
-    date: { type: String, required: true, unique: true, index: true },
+    date: { type: String, required: true, unique: true },
     totalBytes: { type: Number, default: 0 },
     totalRequests: { type: Number, default: 0 },
     breakdown: {
@@ -48,6 +48,7 @@ const DailyBandwidthSchema = new Schema<IDailyBandwidth>(
     },
     items: [
       {
+        _id: false,
         key: { type: String },
         category: { type: String },
         bytes: { type: Number, default: 0 },
@@ -58,6 +59,9 @@ const DailyBandwidthSchema = new Schema<IDailyBandwidth>(
   },
   { timestamps: true }
 );
+
+// Auto-expire daily bandwidth aggregates after 90 days to protect M0 512 MB storage
+DailyBandwidthSchema.index({ createdAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60 });
 
 export const DailyBandwidth =
   mongoose.models.DailyBandwidth ||

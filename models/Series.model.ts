@@ -62,6 +62,7 @@ const SeriesSchema = new Schema<ISeries>(
 
 SeriesSchema.index({ joinedCount: -1 });
 SeriesSchema.index({ "chapters.content": 1 });
+SeriesSchema.index({ createdAt: -1 });
 
 export const Series =
   models.Series || model<ISeries>("Series", SeriesSchema);

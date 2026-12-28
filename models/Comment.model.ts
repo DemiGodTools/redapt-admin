@@ -22,6 +22,8 @@ const CommentSchema = new Schema<IComment>(
 
 // Primary index for O(limit) cursor-based comment pagination at million-row scale
 CommentSchema.index({ targetId: 1, targetType: 1, _id: -1 });
+CommentSchema.index({ targetId: 1, targetType: 1, createdAt: -1 });
+CommentSchema.index({ userEmail: 1 });
 // Idempotency key to prevent duplicate posts on transient network retries
 CommentSchema.index(
   { by: 1, clientRequestId: 1 },

@@ -16,7 +16,7 @@ export async function POST(req: NextRequest) {
     }
 
     await connectMongo();
-    const user = await User.findOne({ email: userEmail });
+    const user = await User.findOne({ email: userEmail }).select("_id").lean();
     if (!user) {
       return NextResponse.json(
         { success: false, message: "User not found" },

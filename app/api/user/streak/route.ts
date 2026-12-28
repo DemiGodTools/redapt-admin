@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
     }
 
     await connectMongo();
-    const user = await User.findOne({ email: userEmail });
+    const user = await User.findOne({ email: userEmail }).select("_id streakData");
     if (!user) {
       return NextResponse.json({ success: false, message: "User not found" }, { status: 404 });
     }
@@ -76,7 +76,7 @@ export async function POST(req: NextRequest) {
     const safeSeconds = Math.min(Math.max(secondsAdded, 1), 3600);
 
     await connectMongo();
-    const user = await User.findOne({ email: userEmail });
+    const user = await User.findOne({ email: userEmail }).select("_id streakData");
     if (!user) {
       return NextResponse.json({ success: false, message: "User not found" }, { status: 404 });
     }

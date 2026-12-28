@@ -23,7 +23,7 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => ({}));
 
     const cleanEmail = email.trim().toLowerCase();
-    const user = await User.findOne({ email: cleanEmail });
+    const user = await User.findOne({ email: cleanEmail }).select("_id name email").lean();
     if (!user) {
       return NextResponse.json(
         { success: false, message: `No user account found for ${cleanEmail}.` },

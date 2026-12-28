@@ -21,6 +21,7 @@ const QuestionSchema = new Schema<IQuestion>(
 );
 
 QuestionSchema.index({ comments: 1 });
+QuestionSchema.index({ createdAt: -1 });
 
 export const Question =
   models.Question || model<IQuestion>("Question", QuestionSchema);

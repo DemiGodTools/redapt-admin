@@ -422,7 +422,7 @@ export async function POST(req: Request) {
           ],
           strictPopulate: false,
         })
-        .select("-__v")
+        .select("-__v -deletionToken -lastSyncBatchId")
         .lean();
 
       userObj = populatedUser || (user.toObject ? user.toObject() : { ...user });

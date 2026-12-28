@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
 
     // Clean Interests
     const cleanInterests = Array.isArray(interests)
-      ? interests.filter((i) => typeof i === "string" && i.trim().length > 0)
+      ? interests.filter((i) => typeof i === "string" && i.trim().length > 0).slice(0, 12)
       : [];
 
     // Clean Visibility
@@ -119,24 +119,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // If username is changing, enforce rate limit and ensure uniqueness
+    // If username is changing, ensure uniqueness; only rate-limit returning users
+    // who have already completed initial onboarding.
     if (currentUser.userId !== cleanUsername) {
-      const rateLimit = await checkDistributedRateLimit(
-        `update-username:user:${currentUser._id.toString()}`,
-        5,
-        3_600_000
-      );
-      if (!rateLimit.allowed) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Too many username changes. Please try again later.",
-          },
-          {
-            status: 429,
-            headers: { "Retry-After": String(rateLimit.retryAfterSec) },
-          }
+      if (currentUser.isProfileCompleted) {
+        const rateLimit = await checkDistributedRateLimit(
+          `update-username:user:${currentUser._id.toString()}`,
+          5,
+          3_600_000
         );
+        if (!rateLimit.allowed) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: "Too many username changes. Please try again later.",
+            },
+            {
+              status: 429,
+              headers: { "Retry-After": String(rateLimit.retryAfterSec) },
+            }
+          );
+        }
       }
 
       const existingUser = await User.findOne({

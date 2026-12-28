@@ -78,7 +78,7 @@ export async function POST(req: NextRequest) {
     const expiresOn = new Date(Date.now() + validityDays * 24 * 60 * 60 * 1000);
 
     if (paymentStatus === "paid" && assignedPlan > 0) {
-      const user = await User.findById(userId);
+      const user = await User.findById(userId).select("_id subscription");
       if (user) {
         user.subscription = {
           plan: assignedPlan,

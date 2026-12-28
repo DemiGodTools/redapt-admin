@@ -15,7 +15,6 @@ const UserSchema = new Schema<IUser>(
       type: String,
       required: true,
       unique: true,
-      index: true,
       lowercase: true,
       trim: true,
     },
@@ -42,10 +41,11 @@ const UserSchema = new Schema<IUser>(
     // Multi-resolution avatar variants (128 / 256). `image` is the 512px one.
     imageSm: String,
     imageMd: String,
-    joinedSeries: { type: Schema.Types.ObjectId, ref: "Series", index: true },
+    joinedSeries: { type: Schema.Types.ObjectId, ref: "Series" },
     profileLevel: { type: Number, default: 1 },
     questionsAttempted: [
       {
+        _id: false,
         question: { type: Schema.Types.ObjectId, ref: "Question" },
         answered: Number,
       },
@@ -64,6 +64,7 @@ const UserSchema = new Schema<IUser>(
     },
     recentReads: [
       {
+        _id: false,
         chapter: { type: Schema.Types.ObjectId, ref: "Chapter" },
         readtill: { type: String, default: "1" },
         total: { type: String, default: "1" },
@@ -121,7 +122,6 @@ const UserSchema = new Schema<IUser>(
       sparse: true,
       uppercase: true,
       trim: true,
-      index: true,
     },
     referredBy: {
       type: Schema.Types.ObjectId,

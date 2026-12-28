@@ -19,7 +19,6 @@ const ActivityLogSchema = new Schema<IActivityLog>(
       type: String,
       enum: ["content", "banner", "qna", "auth", "general"],
       required: true,
-      index: true,
     },
     title: { type: String, required: true },
     description: { type: String, default: "" },

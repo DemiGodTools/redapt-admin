@@ -122,7 +122,7 @@ export async function POST(req: Request) {
         $push: {
           questionsAttempted: {
             $each: [{ question: questionObjectId, answered: answerIndex, isCorrect }],
-            $slice: -1000,
+            $slice: -250,
           },
         },
       },

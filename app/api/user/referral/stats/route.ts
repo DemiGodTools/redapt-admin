@@ -42,7 +42,9 @@ export async function GET(req: NextRequest) {
       } catch {}
     }
 
-    const user = await User.findOne({ $or: lookupQueries });
+    const user = await User.findOne({ $or: lookupQueries }).select(
+      "_id name email userId referralCode totalReferralsCount"
+    );
     if (!user) {
       return NextResponse.json(
         { success: false, message: "User not found." },

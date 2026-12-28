@@ -62,12 +62,32 @@ export async function GET(req: NextRequest) {
     const skip = (page - 1) * limit;
 
     const [users, totalCount, activeCount, loggedInCount, pendingCount] = await Promise.all([
-      User.find(query)
-        .select("name email userId image profileLevel correctAnsStreak isLoggedIn lastLoginAt lastLogoutAt deletionStatus deletionScheduledAt deletionToken likes questionsAttempted createdAt updatedAt")
-        .sort(sortOptions)
-        .skip(skip)
-        .limit(limit)
-        .lean(),
+      User.aggregate([
+        { $match: query },
+        { $sort: sortOptions },
+        { $skip: skip },
+        { $limit: limit },
+        {
+          $project: {
+            name: 1,
+            email: 1,
+            userId: 1,
+            image: 1,
+            profileLevel: 1,
+            correctAnsStreak: 1,
+            isLoggedIn: 1,
+            lastLoginAt: 1,
+            lastLogoutAt: 1,
+            deletionStatus: 1,
+            deletionScheduledAt: 1,
+            deletionToken: 1,
+            likesCount: { $size: { $ifNull: ["$likes", []] } },
+            questionsAttemptedCount: { $size: { $ifNull: ["$questionsAttempted", []] } },
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        },
+      ]),
       User.collection.countDocuments(query),
       User.collection.countDocuments({ deletionStatus: { $ne: "PENDING_DELETION" } }),
       User.collection.countDocuments({ deletionStatus: { $ne: "PENDING_DELETION" }, isLoggedIn: true }),
@@ -105,8 +125,8 @@ export async function GET(req: NextRequest) {
         deletionStatus: u.deletionStatus || "ACTIVE",
         deletionScheduledAt: u.deletionScheduledAt ? new Date(u.deletionScheduledAt).toISOString() : null,
         deletionToken: u.deletionToken || null,
-        likesCount: Array.isArray(u.likes) ? u.likes.length : 0,
-        questionsAttemptedCount: Array.isArray(u.questionsAttempted) ? u.questionsAttempted.length : 0,
+        likesCount: typeof u.likesCount === "number" ? u.likesCount : 0,
+        questionsAttemptedCount: typeof u.questionsAttemptedCount === "number" ? u.questionsAttemptedCount : 0,
         commentsCount: commentCountMap.get(u._id.toString()) || 0,
         createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : new Date().toISOString(),
         updatedAt: u.updatedAt ? new Date(u.updatedAt).toISOString() : null,

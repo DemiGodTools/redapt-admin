@@ -14,6 +14,7 @@ export async function GET(req: Request) {
 
     const [chapters, total] = await Promise.all([
       Chapter.find()
+        .select("-lyrics -transcript -toc -sources -comments -qnaComments -questions")
         .sort({ updatedAt: -1 })
         .skip(skip)
         .limit(LIMIT)

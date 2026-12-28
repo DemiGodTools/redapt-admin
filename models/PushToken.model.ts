@@ -14,7 +14,7 @@ export interface IPushToken {
 
 const PushTokenSchema = new Schema<IPushToken>(
   {
-    token: { type: String, required: true, unique: true, index: true },
+    token: { type: String, required: true, unique: true },
     type: { type: String, enum: ["fcm", "expo"], default: "fcm" },
     platform: { type: String, default: "android" },
     userId: { type: String, default: null, index: true },
@@ -24,6 +24,9 @@ const PushTokenSchema = new Schema<IPushToken>(
   },
   { timestamps: true }
 );
+
+// Auto-expire stale/uninstalled device tokens after 90 days
+PushTokenSchema.index({ lastActiveAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60 });
 
 export const PushToken =
   models.PushToken || model<IPushToken>("PushToken", PushTokenSchema);
