@@ -260,11 +260,14 @@ export function resolveDirectCdnUrlIfMediaProxy(
     }
   }
 
-  // 2. Self-heal already-saved expiring CDN URLs (re-sign with fresh exp)
-  if (trimmed.startsWith(CDN_BASE_URL + "/")) {
+  // 2. Self-heal already-saved expiring CDN / b2cdn URLs (re-sign with fresh token/exp)
+  if (trimmed.startsWith(CDN_BASE_URL + "/") || trimmed.startsWith(B2_CDN_BASE_URL + "/")) {
     try {
       const parsed = new URL(trimmed);
-      const rawPath = parsed.pathname.replace(/^\/+/, "");
+      let rawPath = parsed.pathname.replace(/^\/+/, "");
+      if (rawPath.startsWith("file/")) {
+        rawPath = rawPath.replace(/^file\/[^/]+\/+/, "");
+      }
       if (!rawPath) return trimmed;
       const decodedKey = rawPath
         .split("/")
@@ -293,8 +296,13 @@ export function toCanonicalMediaUrl(urlOrKey?: string | null): string {
   if (!urlOrKey || typeof urlOrKey !== "string") return "";
   const trimmed = urlOrKey.trim();
   if (!trimmed || trimmed.startsWith("data:")) return trimmed;
-  if (trimmed.startsWith(CDN_BASE_URL + "/") || trimmed.includes("/api/media/")) {
-    const key = extractB2KeyFromUrl(trimmed);
+  if (
+    trimmed.startsWith(CDN_BASE_URL + "/") ||
+    trimmed.startsWith(B2_CDN_BASE_URL + "/") ||
+    trimmed.includes("/api/media/")
+  ) {
+    const rawKey = extractB2KeyFromUrl(trimmed);
+    const key = rawKey ? rawKey.replace(/^file\/[^/]+\//, "") : null;
     if (key) return getB2MediaUrl(key);
   }
   return trimmed;
