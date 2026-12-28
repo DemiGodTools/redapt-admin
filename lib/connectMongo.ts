@@ -1,17 +1,9 @@
 import mongoose from "mongoose";
 import dns from "dns";
 
-// Register all models to prevent MissingSchemaError on population
-import "@/models/Admin.model";
-import "@/models/Category.model";
-import "@/models/Chapter.model";
-import "@/models/Comment.model";
-import "@/models/Payment.model";
-import "@/models/Question.model";
-import "@/models/RateLimit.model";
-import "@/models/Series.model";
-import "@/models/Thought.model";
-import "@/models/User.model";
+// Models are imported lazily by the routes/services that use them to avoid
+// paying cold-start compilation overhead for unrelated schemas on lightweight
+// serverless routes such as /api/user/check-username.
 
 // Fix Node.js DNS SRV timeout on local Windows / ISP networks (e.g. Jio / Airtel),
 // while preserving Vercel's native internal DNS resolver in production serverless.
@@ -81,8 +73,8 @@ async function connectMongo(): Promise<typeof mongoose> {
       const poolOptions = {
         dbName: DB_NAME,
         bufferCommands: false,
-        serverSelectionTimeoutMS: 8000,
-        connectTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 4500,
+        connectTimeoutMS: 3500,
         socketTimeoutMS: 20000,
         maxPoolSize: process.env.VERCEL ? 2 : 5,
         minPoolSize: 0,

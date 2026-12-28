@@ -4,6 +4,7 @@ import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import "@/models/Chapter.model";
 import "@/models/Category.model";
+import "@/models/Series.model";
 import { getAuthenticatedUser } from "@/lib/userAuth";
 import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
 import { IS_EARLY_ACCESS_FREE, normalizeServerTier } from "@/lib/verifyUserEntitlement";

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
+import { checkDistributedRateLimit } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -126,6 +127,24 @@ export async function POST(req: NextRequest) {
     }
 
     if (nextUsername && nextUsername !== user.userId) {
+      const rateLimit = await checkDistributedRateLimit(
+        `update-username:user:${user._id.toString()}`,
+        5,
+        3_600_000
+      );
+      if (!rateLimit.allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Too many username changes. Please try again later.",
+          },
+          {
+            status: 429,
+            headers: { "Retry-After": String(rateLimit.retryAfterSec) },
+          }
+        );
+      }
+
       const taken = await User.findOne({
         userId: nextUsername,
         _id: { $ne: user._id },

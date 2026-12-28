@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import "@/models/Chapter.model";
+import "@/models/Category.model";
+import "@/models/Series.model";
 import { validateAndRollStreak } from "@/lib/streakHelper";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { getAuthenticatedUser } from "@/lib/userAuth";

@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { User } from "@/models/User.model";
 import connectMongo from "@/lib/connectMongo";
-import { getAuthenticatedUser } from "@/lib/userAuth";
+import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
+
+const PROFILE_FIELDS =
+  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
 
 const RESERVED_USERNAMES = new Set([
   "admin",
@@ -60,6 +63,24 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rateLimit = await checkDistributedRateLimit(
+      `update-username:user:${userEmail}`,
+      5,
+      3_600_000
+    );
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Too many username changes. Please try again later.",
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rateLimit.retryAfterSec) },
+        }
+      );
+    }
+
     await connectMongo();
 
     const existingUser = await User.findOne({
@@ -83,14 +104,22 @@ export async function POST(req: NextRequest) {
         },
       },
       { new: true }
-    );
+    )
+      .select(PROFILE_FIELDS)
+      .lean();
 
     return NextResponse.json({
       success: true,
       user,
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Update username error:", error);
+    if (error?.code === 11000) {
+      return NextResponse.json(
+        { success: false, message: "Username is already taken" },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ error: "Failed to update username" }, { status: 500 });
   }
 }

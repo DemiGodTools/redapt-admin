@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
-import { getAuthenticatedUser } from "@/lib/userAuth";
+import {
+  checkDistributedRateLimit,
+  getAuthenticatedUser,
+  getClientIp,
+} from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +40,26 @@ export async function GET(req: NextRequest) {
     }
 
     const cleanUsername = rawUsername.trim().toLowerCase();
+
+    // 0. Lightweight rate limiting (30 checks / minute per IP)
+    const ip = getClientIp(req);
+    const rateLimit = await checkDistributedRateLimit(
+      `check-username:ip:${ip}`,
+      30,
+      60_000
+    );
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { available: false, message: "Too many checks. Please wait a moment." },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(rateLimit.retryAfterSec),
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+          },
+        }
+      );
+    }
 
     // 1. Length validation (3 - 20 chars)
     if (cleanUsername.length < 3) {

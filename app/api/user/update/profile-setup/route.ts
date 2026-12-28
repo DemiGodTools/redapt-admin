@@ -3,9 +3,12 @@ import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { Referral } from "@/models/Referral.model";
 import { logActivity } from "@/lib/activityLogger";
-import { getAuthenticatedUser } from "@/lib/userAuth";
+import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
+
+const PROFILE_FIELDS =
+  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
 
 const RESERVED_USERNAMES = new Set([
   "admin",
@@ -116,8 +119,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // If username is changing, ensure uniqueness
+    // If username is changing, enforce rate limit and ensure uniqueness
     if (currentUser.userId !== cleanUsername) {
+      const rateLimit = await checkDistributedRateLimit(
+        `update-username:user:${currentUser._id.toString()}`,
+        5,
+        3_600_000
+      );
+      if (!rateLimit.allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Too many username changes. Please try again later.",
+          },
+          {
+            status: 429,
+            headers: { "Retry-After": String(rateLimit.retryAfterSec) },
+          }
+        );
+      }
+
       const existingUser = await User.findOne({
         userId: cleanUsername,
         _id: { $ne: currentUser._id },
@@ -158,13 +179,9 @@ export async function POST(req: NextRequest) {
       );
     } catch {}
 
-    const populatedUser = await User.findById(currentUser._id)
-      .populate("likes")
-      .populate({
-        path: "recentReads.chapter",
-        populate: { path: "category" },
-      })
-      .select("-__v");
+    const slimUser = await User.findById(currentUser._id)
+      .select(PROFILE_FIELDS)
+      .lean();
 
     logActivity({
       action: "PROFILE_SETUP_COMPLETED",
@@ -179,10 +196,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: "Profile updated successfully!",
-      user: populatedUser || currentUser,
+      user: slimUser,
     });
   } catch (error: any) {
     console.error("Profile setup error:", error);
+    if (error?.code === 11000) {
+      return NextResponse.json(
+        { success: false, message: "Username is already taken" },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       { success: false, message: error?.message || "Failed to save profile" },
       { status: 500 }

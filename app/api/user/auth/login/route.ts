@@ -7,6 +7,7 @@ import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import "@/models/Chapter.model";
 import "@/models/Category.model";
+import "@/models/Series.model";
 import { Comment } from "@/models/Comment.model";
 import { purgeExpiredDeletions } from "@/lib/accountDeletion";
 import { ensureUserReferralCode } from "@/lib/referralHelper";

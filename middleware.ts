@@ -166,7 +166,8 @@ export async function middleware(request: NextRequest) {
   if (
     pathname.startsWith("/api/user") &&
     !pathname.startsWith("/api/user/auth/login") &&
-    !pathname.startsWith("/api/user/payment/confirm")
+    !pathname.startsWith("/api/user/payment/confirm") &&
+    !pathname.startsWith("/api/user/check-username")
   ) {
     const allowDevHeaders = process.env.NODE_ENV !== "production";
 
