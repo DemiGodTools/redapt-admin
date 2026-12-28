@@ -9,7 +9,11 @@ import { Series } from "@/models/Series.model";
 import { Thought } from "@/models/Thought.model";
 import { Banner } from "@/models/Banner.model";
 import { IS_EARLY_ACCESS_FREE } from "@/lib/verifyUserEntitlement";
-import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import {
+  buildWorkerlessB2CdnUrlSync,
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 import {
   checkDistributedRateLimit,
   getAuthenticatedUser,
@@ -31,7 +35,7 @@ let sharedFeedInFlight: Promise<{
   expiresAt: number;
 }> | null = null;
 
-function normalizeChapterStatsForFeed(ch: any, userPlan = 3) {
+function normalizeChapterStatsForFeed(ch: any, userPlan = 3, b2Token?: string | null) {
   if (!ch || typeof ch !== "object") return ch;
   const legacyCommentCount = Array.isArray(ch.comments) ? ch.comments.length : 0;
   const legacyQnaCount = Array.isArray(ch.qnaComments) ? ch.qnaComments.length : 0;
@@ -44,7 +48,7 @@ function normalizeChapterStatsForFeed(ch: any, userPlan = 3) {
     ...(ch.cover ? { cover: resolveDirectCdnUrlIfMediaProxy(ch.cover) } : {}),
     ...(ch.image ? { image: resolveDirectCdnUrlIfMediaProxy(ch.image) } : {}),
     ...(ch.media && canStream
-      ? { streamUrl: resolveDirectCdnUrlIfMediaProxy(ch.media) }
+      ? { streamUrl: buildWorkerlessB2CdnUrlSync(ch.media, b2Token) }
       : {}),
     likes: Math.max(0, Number(ch.likes) || 0),
     commentsCount,
@@ -381,14 +385,16 @@ export async function GET(req: NextRequest) {
           }));
         })();
 
+    const b2Token = await getB2MediaDownloadAuthToken();
+
     const normalizedPersonalized = personalizedChapters.map((ch: any) =>
-      normalizeChapterStatsForFeed(ch, userPlan)
+      normalizeChapterStatsForFeed(ch, userPlan, b2Token)
     );
     const normalizedTrending = trendingChapters.map((ch: any) =>
-      normalizeChapterStatsForFeed(ch, userPlan)
+      normalizeChapterStatsForFeed(ch, userPlan, b2Token)
     );
     const normalizedAvailable = available.map((ch: any) =>
-      normalizeChapterStatsForFeed(ch, userPlan)
+      normalizeChapterStatsForFeed(ch, userPlan, b2Token)
     );
 
     const response = NextResponse.json({

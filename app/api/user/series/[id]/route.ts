@@ -7,7 +7,12 @@ import connectMongo from "@/lib/connectMongo";
 import { ISeriesContent } from "@/types/Series";
 import { checkDistributedRateLimit, getClientIp } from "@/lib/userAuth";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
-import { getB2MediaUrl, resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import {
+  buildWorkerlessB2CdnUrlSync,
+  getB2MediaDownloadAuthToken,
+  getB2MediaUrl,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 import "@/models/Question.model";
 import "@/models/Category.model";
 import "@/models/Chapter.model";
@@ -61,8 +66,9 @@ export async function GET(
 
     // Fetch entitlement, series (without heavy joinedBy array), and top 5 active member avatars in parallel.
     // Trusts atomic Series.joinedCount instead of scanning User.countDocuments on every read.
-    const [authResult, series, recentMembers]: [any, any, any[]] = await Promise.all([
+    const [authResult, b2Token, series, recentMembers]: [any, string | null, any, any[]] = await Promise.all([
       getVerifiedUserAndEntitlement(req),
+      getB2MediaDownloadAuthToken(),
       Series.findById(seriesObjectId)
         .select("-joinedBy")
         .populate({ path: "category", select: "name", strictPopulate: false })
@@ -128,7 +134,7 @@ export async function GET(
       ).trim();
       delete series.recommendationBookId.media;
       if (userPlan >= reqPlan && rawMedia) {
-        series.recommendationBookId.streamUrl = resolveDirectCdnUrlIfMediaProxy(rawMedia);
+        series.recommendationBookId.streamUrl = buildWorkerlessB2CdnUrlSync(rawMedia, b2Token);
       } else {
         delete series.recommendationBookId.streamUrl;
       }
@@ -145,7 +151,7 @@ export async function GET(
             const rawMedia = String(content.streamUrl || content.media || "").trim();
             delete content.media;
             if (userPlan >= reqPlan && rawMedia) {
-              content.streamUrl = resolveDirectCdnUrlIfMediaProxy(rawMedia);
+              content.streamUrl = buildWorkerlessB2CdnUrlSync(rawMedia, b2Token);
             } else {
               delete content.streamUrl;
             }

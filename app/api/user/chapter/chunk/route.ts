@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { Chapter } from "@/models/Chapter.model";
 import connectMongo from "@/lib/connectMongo";
-import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import {
+  buildWorkerlessB2CdnUrlSync,
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 
 const LIMIT = 15;
@@ -14,8 +18,9 @@ export async function GET(req: Request) {
     const page = Math.max(Number(searchParams.get("page")) || 1, 1);
     const skip = (page - 1) * LIMIT;
 
-    const [authResult, chapters, total] = await Promise.all([
+    const [authResult, b2Token, chapters, total] = await Promise.all([
       getVerifiedUserAndEntitlement(req),
+      getB2MediaDownloadAuthToken(),
       Chapter.find()
         .select("-lyrics -transcript -toc -sources -comments -qnaComments -questions")
         .sort({ updatedAt: -1 })
@@ -37,7 +42,7 @@ export async function GET(req: Request) {
         ...(ch.image ? { image: resolveDirectCdnUrlIfMediaProxy(ch.image) } : {}),
       };
       if (canStream && rawMedia) {
-        next.streamUrl = resolveDirectCdnUrlIfMediaProxy(rawMedia);
+        next.streamUrl = buildWorkerlessB2CdnUrlSync(rawMedia, b2Token);
       } else {
         delete next.media;
         delete next.streamUrl;

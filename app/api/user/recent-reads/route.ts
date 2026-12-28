@@ -8,7 +8,11 @@ import "@/models/Series.model";
 import { getAuthenticatedUser } from "@/lib/userAuth";
 import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
 import { IS_EARLY_ACCESS_FREE, normalizeServerTier } from "@/lib/verifyUserEntitlement";
-import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import {
+  buildWorkerlessB2CdnUrlSync,
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 
 async function getEmailFromRequest(req: NextRequest): Promise<string | null> {
   const authUser = await getAuthenticatedUser(req);
@@ -51,7 +55,9 @@ export async function GET(req: NextRequest) {
       await attachSeriesMetadataToChapters(validRecentChapters);
     }
 
-    // Format for app consumption with entitlement redaction & direct CDN streamUrl
+    const b2Token = await getB2MediaDownloadAuthToken();
+
+    // Format for app consumption with entitlement redaction & workerless b2cdn streamUrl
     const formatted = ((user as any).recentReads || [])
       .filter((r: any) => Boolean(r.chapter && typeof r.chapter === "object"))
       .map((r: any) => {
@@ -64,7 +70,7 @@ export async function GET(req: NextRequest) {
           ch.media = "";
           ch.streamUrl = "";
         } else if (ch.media) {
-          ch.streamUrl = resolveDirectCdnUrlIfMediaProxy(ch.media);
+          ch.streamUrl = buildWorkerlessB2CdnUrlSync(ch.media, b2Token);
         }
         return {
           content: ch,

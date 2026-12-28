@@ -3,7 +3,7 @@ import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
-import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import { resolveWorkerlessMediaStreamUrl } from "@/lib/b2";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -48,7 +48,7 @@ export async function GET(
     }
 
     const rawMedia = String((chapter as any).streamUrl || (chapter as any).media || "").trim();
-    const streamUrl = rawMedia ? resolveDirectCdnUrlIfMediaProxy(rawMedia) : "";
+    const streamUrl = rawMedia ? await resolveWorkerlessMediaStreamUrl(rawMedia) : "";
     const duration = Number((chapter as any).duration) || 0;
     const title = String((chapter as any).title || "");
 

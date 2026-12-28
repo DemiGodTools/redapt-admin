@@ -5,7 +5,11 @@ import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
-import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import {
+  buildWorkerlessB2CdnUrlSync,
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 
 interface ByIdsBody {
   ids: string[];
@@ -46,10 +50,13 @@ export async function POST(req: Request) {
       query = query.select("-lyrics -transcript -toc -questions -qnaComments");
     }
 
-    const chapters = await query
-      .populate("category")
-      .populate({ path: "series", select: "title type cover", strictPopulate: false })
-      .lean();
+    const [chapters, b2Token] = await Promise.all([
+      query
+        .populate("category")
+        .populate({ path: "series", select: "title type cover", strictPopulate: false })
+        .lean(),
+      getB2MediaDownloadAuthToken(),
+    ]);
 
     await attachSeriesMetadataToChapters(chapters as any[]);
 
@@ -57,7 +64,7 @@ export async function POST(req: Request) {
       const legacyLen = Array.isArray(c.comments) ? c.comments.length : 0;
       const commentsCount = Math.max(Number(c.commentsCount) || 0, legacyLen);
       const rawSource = String(c.streamUrl || c.media || "").trim();
-      const resolvedStreamUrl = rawSource ? resolveDirectCdnUrlIfMediaProxy(rawSource) : "";
+      const resolvedStreamUrl = rawSource ? buildWorkerlessB2CdnUrlSync(rawSource, b2Token) : "";
       const resolvedCover = c.cover ? resolveDirectCdnUrlIfMediaProxy(c.cover) : c.cover;
 
       if (isCardMode) {

@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
-import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import {
+  buildWorkerlessB2CdnUrlSync,
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 
 interface Params {
@@ -35,8 +39,9 @@ export async function GET(req: Request, { params }: Params) {
 
     // Fetch entitlement in parallel so entitled users receive direct signed CDN streamUrl
     // while keeping public unauthenticated responses safe (only free for===0 chapters get streamUrl).
-    const [authResult, chapters] = await Promise.all([
+    const [authResult, b2Token, chapters] = await Promise.all([
       getVerifiedUserAndEntitlement(req),
+      getB2MediaDownloadAuthToken(),
       Chapter.find({
         category: categoryId,
       })
@@ -57,7 +62,7 @@ export async function GET(req: Request, { params }: Params) {
         ...rest,
         cover: c.cover ? resolveDirectCdnUrlIfMediaProxy(c.cover) : c.cover,
         ...(canStream && rawMedia
-          ? { streamUrl: resolveDirectCdnUrlIfMediaProxy(rawMedia) }
+          ? { streamUrl: buildWorkerlessB2CdnUrlSync(rawMedia, b2Token) }
           : {}),
       };
     });

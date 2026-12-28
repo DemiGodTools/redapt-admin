@@ -55,6 +55,143 @@ export async function getB2SignedDownloadUrl(key: string, expiresInSeconds: numb
 }
 
 const CDN_BASE_URL = (process.env.CDN_BASE_URL || "https://cdn.373767.xyz").replace(/\/+$/, "");
+const B2_CDN_BASE_URL = (process.env.B2_CDN_BASE_URL || "https://b2cdn.373767.xyz").replace(/\/+$/, "");
+
+// In-memory cache for Backblaze B2 native download authorization token (media/ prefix)
+// Valid for 6h on B2, refreshed every 2h (~12 Class C calls/day = $0)
+const B2_DL_TOKEN_VALID_SECONDS = 21600;
+const B2_DL_TOKEN_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
+
+let cachedB2MediaAuth: {
+  token: string;
+  apiUrl: string;
+  authToken: string;
+  bucketId: string;
+  expiresAt: number;
+} | null = null;
+let inFlightB2MediaAuth: Promise<string | null> | null = null;
+
+/**
+ * Returns a cached Backblaze B2 native download authorization token scoped to `media/`.
+ * Safe for concurrent callers (deduplicated in-flight request). Returns null on error so
+ * callers can gracefully fall back to `resolveDirectCdnUrlIfMediaProxy`.
+ */
+export async function getB2MediaDownloadAuthToken(): Promise<string | null> {
+  const now = Date.now();
+  if (cachedB2MediaAuth && cachedB2MediaAuth.expiresAt > now) {
+    return cachedB2MediaAuth.token;
+  }
+  if (!b2KeyId || !b2AppKey) {
+    return null;
+  }
+  if (inFlightB2MediaAuth) {
+    return inFlightB2MediaAuth;
+  }
+
+  inFlightB2MediaAuth = (async () => {
+    try {
+      const creds = Buffer.from(`${b2KeyId}:${b2AppKey}`).toString("base64");
+      const authRes = await fetch("https://api.backblazeb2.com/b2api/v2/b2_authorize_account", {
+        headers: { Authorization: `Basic ${creds}` },
+      });
+      if (!authRes.ok) {
+        console.warn(`b2_authorize_account failed: HTTP ${authRes.status}`);
+        return null;
+      }
+      const authData = await authRes.json();
+      const bucketId = authData?.allowed?.bucketId;
+      const apiUrl = authData?.apiUrl;
+      const authorizationToken = authData?.authorizationToken;
+      if (!bucketId || !apiUrl || !authorizationToken) {
+        console.warn("b2_authorize_account missing bucketId/apiUrl/token");
+        return null;
+      }
+
+      const dlAuthRes = await fetch(`${apiUrl}/b2api/v2/b2_get_download_authorization`, {
+        method: "POST",
+        headers: {
+          Authorization: authorizationToken,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          bucketId,
+          fileNamePrefix: "media/",
+          validDurationInSeconds: B2_DL_TOKEN_VALID_SECONDS,
+        }),
+      });
+      if (!dlAuthRes.ok) {
+        console.warn(`b2_get_download_authorization failed: HTTP ${dlAuthRes.status}`);
+        return null;
+      }
+      const dlAuthData = await dlAuthRes.json();
+      const token = String(dlAuthData?.authorizationToken || "").trim();
+      if (!token) return null;
+
+      cachedB2MediaAuth = {
+        token,
+        apiUrl,
+        authToken: authorizationToken,
+        bucketId,
+        expiresAt: Date.now() + B2_DL_TOKEN_CACHE_TTL_MS,
+      };
+      return token;
+    } catch (err) {
+      console.warn("getB2MediaDownloadAuthToken error:", err);
+      return null;
+    } finally {
+      inFlightB2MediaAuth = null;
+    }
+  })();
+
+  return inFlightB2MediaAuth;
+}
+
+/**
+ * Synchronous formatter using a pre-fetched B2 download authorization token.
+ * Builds workerless Cloudflare Orange-Cloud URLs:
+ *   https://b2cdn.373767.xyz/file/<bucket>/<encodedKey>?Authorization=<token>
+ * Falls back cleanly to `resolveDirectCdnUrlIfMediaProxy` for non-`media/` keys or if token is null.
+ */
+export function buildWorkerlessB2CdnUrlSync(
+  mediaUrl?: string | null,
+  token?: string | null
+): string {
+  if (!mediaUrl || typeof mediaUrl !== "string") return "";
+  const trimmed = mediaUrl.trim();
+  if (!trimmed || trimmed.startsWith("data:")) return trimmed;
+
+  if (token) {
+    const rawKey = extractB2KeyFromUrl(trimmed);
+    const key = rawKey ? rawKey.replace(/^file\/[^/]+\//, "") : null;
+    if (key && key.startsWith("media/")) {
+      const encodedKey = key
+        .split("/")
+        .map((seg) => {
+          try {
+            return encodeURIComponent(decodeURIComponent(seg));
+          } catch {
+            return encodeURIComponent(seg);
+          }
+        })
+        .join("/");
+      return `${B2_CDN_BASE_URL}/file/${B2_BUCKET}/${encodedKey}?Authorization=${encodeURIComponent(token)}`;
+    }
+  }
+
+  return resolveDirectCdnUrlIfMediaProxy(trimmed);
+}
+
+/**
+ * Async helper returning a workerless `b2cdn.373767.xyz` stream URL for PDF/audio `media/` objects
+ * (zero JS Worker overhead, 250ms TTFB, $0 B2 Bandwidth Alliance egress).
+ */
+export async function resolveWorkerlessMediaStreamUrl(
+  mediaUrl?: string | null
+): Promise<string> {
+  if (!mediaUrl || typeof mediaUrl !== "string") return "";
+  const token = await getB2MediaDownloadAuthToken();
+  return buildWorkerlessB2CdnUrlSync(mediaUrl, token);
+}
 
 function getCdnSigningSecret(): string {
   const secret = process.env.CDN_SIGNING_SECRET?.trim();

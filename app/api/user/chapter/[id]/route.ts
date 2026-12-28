@@ -12,7 +12,7 @@ import { Question } from "@/models/Question.model";
 import { Series } from "@/models/Series.model";
 import { User } from "@/models/User.model";
 import { IS_EARLY_ACCESS_FREE, getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
-import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
+import { resolveDirectCdnUrlIfMediaProxy, resolveWorkerlessMediaStreamUrl } from "@/lib/b2";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -81,8 +81,8 @@ export async function GET(
       chapter.media = "";
       chapter.streamUrl = "";
     } else if (chapter.media) {
-      // Direct signed CDN URL bypasses Vercel 307 hop on playback & Range seeks
-      chapter.streamUrl = resolveDirectCdnUrlIfMediaProxy(chapter.media);
+      // Workerless Cloudflare CNAME (b2cdn.373767.xyz) bypasses JS Worker overhead ($0 B2 egress)
+      chapter.streamUrl = await resolveWorkerlessMediaStreamUrl(chapter.media);
     }
 
     // Deduplicate lyrics & transcript: keep `lyrics` as the canonical field and only
