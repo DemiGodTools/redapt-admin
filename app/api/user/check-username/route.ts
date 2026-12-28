@@ -41,27 +41,7 @@ export async function GET(req: NextRequest) {
 
     const cleanUsername = rawUsername.trim().toLowerCase();
 
-    // 0. Lightweight rate limiting (30 checks / minute per IP)
-    const ip = getClientIp(req);
-    const rateLimit = await checkDistributedRateLimit(
-      `check-username:ip:${ip}`,
-      30,
-      60_000
-    );
-    if (!rateLimit.allowed) {
-      return NextResponse.json(
-        { available: false, message: "Too many checks. Please wait a moment." },
-        {
-          status: 429,
-          headers: {
-            "Retry-After": String(rateLimit.retryAfterSec),
-            "Cache-Control": "no-store, no-cache, must-revalidate",
-          },
-        }
-      );
-    }
-
-    // 1. Length validation (3 - 20 chars)
+    // 1. Validate format BEFORE touching DB or rate-limit store (0ms instant reject)
     if (cleanUsername.length < 3) {
       return NextResponse.json({
         available: false,
@@ -76,7 +56,6 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 2. Character pattern: letters, numbers, underscores only
     const validPattern = /^[a-zA-Z0-9_]+$/;
     if (!validPattern.test(cleanUsername)) {
       return NextResponse.json({
@@ -85,7 +64,6 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 3. Reserved names check
     if (RESERVED_USERNAMES.has(cleanUsername)) {
       return NextResponse.json({
         available: false,
@@ -93,13 +71,30 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 4. Authenticate caller (if token present) to check if it's their own username
-    const authUser = await getAuthenticatedUser(req);
+    // 2. Run rate-limit check, auth check, and MongoDB connect IN PARALLEL (cuts cold latency drastically)
+    const ip = getClientIp(req);
+    const [rateLimit, authUser] = await Promise.all([
+      checkDistributedRateLimit(`check-username:ip:${ip}`, 120, 60_000),
+      getAuthenticatedUser(req).catch(() => null),
+      connectMongo(),
+    ]);
+
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { available: false, message: "Too many checks. Please wait a moment." },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(rateLimit.retryAfterSec),
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+          },
+        }
+      );
+    }
+
     const requestingEmail: string | null = authUser?.email || null;
 
-    await connectMongo();
-
-    // 5. Query user by indexed userId (lean + selected fields for blazing speed)
+    // 3. Query user by indexed userId (lean + selected fields for blazing speed)
     const existing = await User.findOne({ userId: cleanUsername })
       .select("_id email userId")
       .lean();
