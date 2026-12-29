@@ -26,6 +26,7 @@ const UserSchema = new Schema<IUser>(
       enum: ["Public", "Private"],
       default: "Public",
     },
+    hasCoreProfile: { type: Boolean, default: false },
     isProfileCompleted: { type: Boolean, default: false },
     usernameLastChangedAt: { type: Date, default: null },
     subscription: {

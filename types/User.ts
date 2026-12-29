@@ -48,6 +48,7 @@ export interface IUser {
   profession?: string;
   interests?: string[];
   visibility?: "Public" | "Private";
+  hasCoreProfile?: boolean;
   isProfileCompleted?: boolean;
   usernameLastChangedAt?: Date | null;
   deletionStatus?: DeletionStatus;

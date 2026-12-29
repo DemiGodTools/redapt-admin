@@ -43,23 +43,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let canonicalUrl = image;
+    let canonicalUrl = "";
     const match = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-    if (match) {
-      try {
-        const mime = match[1].toLowerCase();
-        const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
-        const buffer = Buffer.from(match[2], "base64");
-        const { url } = await uploadBufferToB2(
-          buffer,
-          `avatar-direct-${Date.now()}.${ext}`,
-          mime,
-          "profiles"
-        );
-        canonicalUrl = url;
-      } catch {
-        // Fallback to storing data URI if B2 upload fails
-      }
+    if (!match) {
+      return NextResponse.json(
+        { success: false, message: "Invalid image data URI format" },
+        { status: 400 },
+      );
+    }
+
+    try {
+      const mime = match[1].toLowerCase();
+      const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+      const buffer = Buffer.from(match[2], "base64");
+      const { url } = await uploadBufferToB2(
+        buffer,
+        `avatar-direct-${Date.now()}.${ext}`,
+        mime,
+        "profiles"
+      );
+      canonicalUrl = url;
+    } catch (uploadErr) {
+      console.error("B2 direct avatar upload failed:", uploadErr);
+      return NextResponse.json(
+        { success: false, message: "Image upload failed, please retry" },
+        { status: 502 },
+      );
     }
 
     const prevUser: any = await User.findOneAndUpdate(

@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { logActivity } from "@/lib/activityLogger";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import connectMongo from "@/lib/connectMongo";
@@ -9,7 +9,6 @@ import "@/models/Chapter.model";
 import "@/models/Category.model";
 import "@/models/Series.model";
 import { Comment } from "@/models/Comment.model";
-import { purgeExpiredDeletions } from "@/lib/accountDeletion";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { checkRateLimit, getClientIp, getJwtSigningSecret } from "@/lib/userAuth";
 import { getSystemRemoteConfig } from "@/lib/remoteConfig";
@@ -217,8 +216,6 @@ export async function POST(req: Request) {
 
     // 4. Connect DB & Find/Create User cleanly
     await connectMongo();
-    // Sweep expired deletions in the background so login latency isn't penalized
-    void purgeExpiredDeletions().catch(() => {});
 
     // Race Remote Config with a short timeout so cold Firebase calls never stall login
     const remoteConfigPromise = Promise.race([
@@ -323,6 +320,10 @@ export async function POST(req: Request) {
       user.profession.trim().length > 0
     ) {
       user.isProfileCompleted = true;
+      user.hasCoreProfile = true;
+      needsSave = true;
+    } else if (!isNewUser && user.isProfileCompleted && !user.hasCoreProfile) {
+      user.hasCoreProfile = true;
       needsSave = true;
     }
 
@@ -349,45 +350,51 @@ export async function POST(req: Request) {
       }
     );
 
-    if (isNewUser) {
-      void Comment.updateMany(
-        { userEmail: user.email, by: { $exists: false } },
-        {
-          $set: {
-            by: user._id,
-            userName: user.name,
-            userHandle: user.userId,
-            userImage: user.image,
-          },
-        }
-      ).catch((err) => {
-        console.warn("Could not relink comments on login:", err);
-      });
-    }
-
     // 5. Issue internal JWT with canonical normalized secret
     const jwtSecret = getJwtSigningSecret();
 
-    if (isNewUser) {
-      logActivity({
-        action: "USER_SIGNUP",
-        category: "auth",
-        title: user.name ? `${user.name} (${user.email})` : user.email,
-        description: "New user registered with Google account",
-        performedBy: user.name || user.email,
-        performedByRole: "user",
-        metadata: { userId: user._id.toString() },
-      }).catch(() => {});
-    } else if (wasDeletionCancelled) {
-      logActivity({
-        action: "DELETION_CANCELLED",
-        category: "auth",
-        title: user.email,
-        description: "User logged in and cancelled pending deletion request",
-        performedBy: user.name || user.email,
-        performedByRole: "user",
-      }).catch(() => {});
-    }
+    const userIdStr = user._id.toString();
+    const userEmailStr = user.email;
+    const userNameStr = user.name;
+    const userHandleStr = user.userId;
+    const userImageStr = user.image;
+
+    after(async () => {
+      if (isNewUser) {
+        await Comment.updateMany(
+          { userEmail: userEmailStr, by: { $exists: false } },
+          {
+            $set: {
+              by: user._id,
+              userName: userNameStr,
+              userHandle: userHandleStr,
+              userImage: userImageStr,
+            },
+          }
+        ).catch((err) => {
+          console.warn("Could not relink comments on login:", err);
+        });
+
+        await logActivity({
+          action: "USER_SIGNUP",
+          category: "auth",
+          title: userNameStr ? `${userNameStr} (${userEmailStr})` : userEmailStr,
+          description: "New user registered with Google account",
+          performedBy: userNameStr || userEmailStr,
+          performedByRole: "user",
+          metadata: { userId: userIdStr },
+        }).catch(() => {});
+      } else if (wasDeletionCancelled) {
+        await logActivity({
+          action: "DELETION_CANCELLED",
+          category: "auth",
+          title: userEmailStr,
+          description: "User logged in and cancelled pending deletion request",
+          performedBy: userNameStr || userEmailStr,
+          performedByRole: "user",
+        }).catch(() => {});
+      }
+    });
 
     const token = jwt.sign(
       {

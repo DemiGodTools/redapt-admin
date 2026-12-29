@@ -1,14 +1,15 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { Referral } from "@/models/Referral.model";
 import { logActivity } from "@/lib/activityLogger";
+import { resolveUserAvatarFields } from "@/lib/b2";
 import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
 
 const PROFILE_FIELDS =
-  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
+  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription hasCoreProfile isProfileCompleted";
 
 const RESERVED_USERNAMES = new Set([
   "admin",
@@ -28,6 +29,15 @@ const RESERVED_USERNAMES = new Set([
   "undefined",
 ]);
 
+function normalizeVisibility(body: any): "Public" | "Private" | null {
+  if (body?.isPrivate === true) return "Private";
+  if (body?.isPrivate === false) return "Public";
+  const raw = body?.profileVisibility ?? body?.visibility;
+  if (raw === "Private") return "Private";
+  if (raw === "Public") return "Public";
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const authUser = await getAuthenticatedUser(req);
@@ -41,22 +51,108 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const { name, username, profession, bio, interests, visibility, image, profilePhoto, skipOnboarding } = body;
+    const {
+      name,
+      username,
+      userId: bodyUserId,
+      profession,
+      bio,
+      interests,
+      skipOnboarding,
+      tier,
+    } = body;
 
+    const requestedVisibility = normalizeVisibility(body);
+
+    // Explicit skip for onboarding (marks Tier 2 skipped / completed so user enters Home)
     if (skipOnboarding === true) {
       await connectMongo();
-      const updated = await User.findOneAndUpdate(
-        { email: userEmail },
-        { $set: { isProfileCompleted: true } },
-        { new: true }
-      ).select("-__v");
-      if (!updated) {
+      const existing = await User.findOne({ email: userEmail }).select("_id hasCoreProfile");
+      if (!existing) {
         return NextResponse.json({ success: false, message: "User not found" }, { status: 404 });
       }
-      return NextResponse.json({ success: true, user: updated });
+      const updatePatch: Record<string, any> = { isProfileCompleted: true };
+      if (tier !== 2) {
+        updatePatch.hasCoreProfile = true;
+      }
+      const updated = await User.findByIdAndUpdate(
+        existing._id,
+        { $set: updatePatch },
+        { new: true }
+      )
+        .select(PROFILE_FIELDS)
+        .lean();
+
+      return NextResponse.json({
+        success: true,
+        user: updated ? resolveUserAvatarFields(updated as any) : updated,
+      });
     }
 
-    // Validate Name
+    const isTier1 = tier === 1;
+    const isTier2 = tier === 2;
+
+    await connectMongo();
+
+    const currentUser = await User.findOne({ email: userEmail });
+    if (!currentUser) {
+      return NextResponse.json(
+        { success: false, message: "User not found" },
+        { status: 404 }
+      );
+    }
+
+    // ----------------------------------------------------------------------
+    // Tier 2: Profile Polish (Optional Profession, Bio, Interests)
+    // Avatar URLs are strictly managed by /api/user/avatar (never overwritten here).
+    // ----------------------------------------------------------------------
+    if (isTier2) {
+      if (typeof profession === "string") {
+        currentUser.profession = profession.trim().slice(0, 60);
+      }
+      if (typeof bio === "string") {
+        currentUser.bio = bio.trim().slice(0, 160);
+      }
+      if (Array.isArray(interests)) {
+        currentUser.interests = interests
+          .filter((i: unknown): i is string => typeof i === "string" && i.trim().length > 0)
+          .slice(0, 12);
+      }
+      currentUser.hasCoreProfile = true;
+      currentUser.isProfileCompleted = true;
+
+      await currentUser.save();
+
+      const slimUser = await User.findById(currentUser._id)
+        .select(PROFILE_FIELDS)
+        .lean();
+
+      const userIdStr = currentUser._id.toString();
+      const userNameStr = currentUser.name || userEmail;
+      const userHandleStr = currentUser.userId;
+
+      after(async () => {
+        await logActivity({
+          action: "PROFILE_SETUP_COMPLETED",
+          category: "auth",
+          title: `${userNameStr} (@${userHandleStr})`,
+          description: "Completed Tier 2 profile polish",
+          performedBy: userNameStr,
+          performedByRole: "user",
+          metadata: { userId: userIdStr, tier: 2 },
+        }).catch(() => {});
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: "Profile updated successfully!",
+        user: slimUser ? resolveUserAvatarFields(slimUser as any) : slimUser,
+      });
+    }
+
+    // ----------------------------------------------------------------------
+    // Tier 1 (Core Identity & Privacy) or Full Legacy Save
+    // ----------------------------------------------------------------------
     const cleanName = typeof name === "string" ? name.trim() : "";
     if (cleanName.length < 2) {
       return NextResponse.json(
@@ -65,8 +161,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Validate Username
-    const cleanUsername = typeof username === "string" ? username.trim().toLowerCase() : "";
+    const rawHandle = typeof username === "string" ? username : typeof bodyUserId === "string" ? bodyUserId : "";
+    const cleanUsername = rawHandle.trim().toLowerCase();
     if (cleanUsername.length < 3 || cleanUsername.length > 20) {
       return NextResponse.json(
         { success: false, message: "Username must be between 3 and 20 characters" },
@@ -89,39 +185,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Validate Profession
+    // Full legacy save (no tier specified) still validates profession
     const cleanProfession = typeof profession === "string" ? profession.trim() : "";
-    if (!cleanProfession) {
+    if (!isTier1 && !cleanProfession) {
       return NextResponse.json(
         { success: false, message: "Please select a profession" },
         { status: 400 }
       );
     }
 
-    // Clean Bio
-    const cleanBio = typeof bio === "string" ? bio.trim().slice(0, 160) : "";
-
-    // Clean Interests
-    const cleanInterests = Array.isArray(interests)
-      ? interests.filter((i) => typeof i === "string" && i.trim().length > 0).slice(0, 12)
-      : [];
-
-    // Clean Visibility
-    const cleanVisibility = visibility === "Private" ? "Private" : "Public";
-
-    await connectMongo();
-
-    const currentUser = await User.findOne({ email: userEmail });
-    if (!currentUser) {
-      return NextResponse.json(
-        { success: false, message: "User not found" },
-        { status: 404 }
-      );
-    }
-
-    // If username is changing, ensure uniqueness; only rate-limit returning users
-    // who have already completed initial onboarding.
-    if (currentUser.userId !== cleanUsername) {
+    // Check username uniqueness; rate-limit returning users who already completed onboarding
+    const usernameChanged = currentUser.userId !== cleanUsername;
+    if (usernameChanged) {
       if (currentUser.isProfileCompleted) {
         const rateLimit = await checkDistributedRateLimit(
           `update-username:user:${currentUser._id.toString()}`,
@@ -157,55 +232,79 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Update user document
+    const cleanVisibility: "Public" | "Private" = requestedVisibility || "Public";
+
     currentUser.name = cleanName;
     currentUser.userId = cleanUsername;
-    currentUser.profession = cleanProfession;
-    currentUser.bio = cleanBio;
-    currentUser.interests = cleanInterests;
     currentUser.visibility = cleanVisibility;
-    currentUser.isProfileCompleted = true;
-    currentUser.usernameLastChangedAt = new Date();
+    currentUser.hasCoreProfile = true;
 
-    const photoToSet = (typeof image === "string" && image.trim()) || (typeof profilePhoto === "string" && profilePhoto.trim());
-    if (photoToSet && !photoToSet.startsWith("file://") && !photoToSet.startsWith("content://")) {
-      currentUser.image = photoToSet;
+    if (usernameChanged) {
+      currentUser.usernameLastChangedAt = new Date();
     }
 
-    await currentUser.save();
+    if (!isTier1) {
+      currentUser.profession = cleanProfession;
+      currentUser.bio = typeof bio === "string" ? bio.trim().slice(0, 160) : "";
+      currentUser.interests = Array.isArray(interests)
+        ? interests
+            .filter((i: unknown): i is string => typeof i === "string" && i.trim().length > 0)
+            .slice(0, 12)
+        : [];
+      currentUser.isProfileCompleted = true;
+    }
 
-    // Update snapshot in Referral collection if this user was referred
-    try {
-      await Referral.updateOne(
-        { referee: currentUser._id },
-        { $set: { refereeName: cleanName, refereeUserId: cleanUsername } }
-      );
-    } catch {}
+    // NOTE: We intentionally do NOT overwrite currentUser.image here.
+    // /api/user/avatar is the single source of truth for canonical B2 avatar URLs.
+
+    await currentUser.save();
 
     const slimUser = await User.findById(currentUser._id)
       .select(PROFILE_FIELDS)
       .lean();
 
-    logActivity({
-      action: "PROFILE_SETUP_COMPLETED",
-      category: "auth",
-      title: `${cleanName} (@${cleanUsername})`,
-      description: `Completed profile setup with profession "${cleanProfession}" and ${cleanVisibility} visibility`,
-      performedBy: cleanName || userEmail,
-      performedByRole: "user",
-      metadata: { userId: currentUser._id.toString() },
-    }).catch(() => {});
+    const hasReferrer = Boolean(currentUser.referredBy);
+    const userObjectId = currentUser._id;
+    const userIdStr = currentUser._id.toString();
+
+    after(async () => {
+      if (hasReferrer) {
+        await Referral.updateOne(
+          { referee: userObjectId },
+          { $set: { refereeName: cleanName, refereeUserId: cleanUsername } }
+        ).catch(() => {});
+      }
+
+      await logActivity({
+        action: isTier1 ? "PROFILE_TIER1_COMPLETED" : "PROFILE_SETUP_COMPLETED",
+        category: "auth",
+        title: `${cleanName} (@${cleanUsername})`,
+        description: isTier1
+          ? `Completed Tier 1 core profile (${cleanVisibility} visibility)`
+          : `Completed profile setup with profession "${cleanProfession}" and ${cleanVisibility} visibility`,
+        performedBy: cleanName || userEmail,
+        performedByRole: "user",
+        metadata: { userId: userIdStr, tier: isTier1 ? 1 : "full" },
+      }).catch(() => {});
+    });
 
     return NextResponse.json({
       success: true,
-      message: "Profile updated successfully!",
-      user: slimUser,
+      message: isTier1 ? "Core profile saved!" : "Profile updated successfully!",
+      user: slimUser ? resolveUserAvatarFields(slimUser as any) : slimUser,
     });
   } catch (error: any) {
     console.error("Profile setup error:", error);
     if (error?.code === 11000) {
+      const key = error?.keyPattern ? Object.keys(error.keyPattern)[0] : "userId";
+      if (key === "userId") {
+        return NextResponse.json(
+          { success: false, message: "This username is already taken. Please choose another." },
+          { status: 409 }
+        );
+      }
       return NextResponse.json(
-        { success: false, message: "Username is already taken" },
+        { success: false, message: "Conflict saving profile. Please try again." },
         { status: 409 }
       );
     }

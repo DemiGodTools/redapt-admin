@@ -71,13 +71,13 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 2. Run rate-limit check, auth check, and MongoDB connect IN PARALLEL (cuts cold latency drastically)
+    // 2. Rate-limit BEFORE opening a MongoDB connection so rejected 429s never hit Atlas
     const ip = getClientIp(req);
-    const [rateLimit, authUser] = await Promise.all([
-      checkDistributedRateLimit(`check-username:ip:${ip}`, 120, 60_000),
-      getAuthenticatedUser(req).catch(() => null),
-      connectMongo(),
-    ]);
+    const rateLimit = await checkDistributedRateLimit(
+      `check-username:ip:${ip}`,
+      120,
+      60_000
+    );
 
     if (!rateLimit.allowed) {
       return NextResponse.json(
@@ -91,6 +91,12 @@ export async function GET(req: NextRequest) {
         }
       );
     }
+
+    // 3. Run auth check and MongoDB connect in parallel
+    const [authUser] = await Promise.all([
+      getAuthenticatedUser(req).catch(() => null),
+      connectMongo(),
+    ]);
 
     const requestingEmail: string | null = authUser?.email || null;
 
