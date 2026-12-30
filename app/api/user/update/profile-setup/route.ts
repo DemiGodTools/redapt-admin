@@ -185,9 +185,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Full legacy save (no tier specified) still validates profession
-    const cleanProfession = typeof profession === "string" ? profession.trim() : "";
-    if (!isTier1 && !cleanProfession) {
+    // Full legacy save (no tier specified) validates profession unless caller explicitly
+    // sends allowOptionalProfession: true (used by 2-tier progressive onboarding consolidation).
+    const allowOptionalProfession = body?.allowOptionalProfession === true;
+    const cleanProfession = typeof profession === "string" ? profession.trim().slice(0, 60) : "";
+    if (!isTier1 && !allowOptionalProfession && !cleanProfession) {
       return NextResponse.json(
         { success: false, message: "Please select a profession" },
         { status: 400 }

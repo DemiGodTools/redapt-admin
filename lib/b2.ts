@@ -465,6 +465,10 @@ export function extractB2KeyFromUrl(urlOrKey?: string | null): string | null {
   if (path.startsWith("api/media/")) {
     path = path.slice("api/media/".length);
   }
+  // Strip Backblaze B2 native path prefix (/file/<bucketName>/) used by b2cdn URLs
+  if (path.startsWith("file/")) {
+    path = path.replace(/^file\/[^/]+\/+/, "");
+  }
   return path || null;
 }
 

@@ -9,10 +9,14 @@ import {
 } from "@/lib/b2";
 import { User } from "@/models/User.model";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
+import { checkDistributedRateLimit } from "@/lib/userAuth";
+import { sniffImageMime } from "@/lib/uploadPolicy";
 
 export const dynamic = "force-dynamic";
 
 const MAX_VARIANT_BYTES = 3 * 1024 * 1024;
+const AVATAR_RATE_LIMIT_MAX = 10;
+const AVATAR_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const VARIANTS = [
   { field: "sm", column: "imageSm", suffix: "sm" },
   { field: "md", column: "imageMd", suffix: "md" },
@@ -20,46 +24,41 @@ const VARIANTS = [
 ] as const;
 
 const PROFILE_FIELDS =
-  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
+  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription hasCoreProfile isProfileCompleted";
 
-/**
- * Verifies the real file signature instead of trusting the client-supplied
- * Content-Type. An .exe renamed to .jpg, or a PNG claiming to be JPEG, is
- * rejected here before it ever reaches storage.
- */
-function sniffImageMime(buffer: Buffer): "image/jpeg" | "image/png" | "image/webp" | null {
-  if (buffer.length < 12) return null;
-
-  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return "image/jpeg";
+function validateUserAvatarKey(
+  rawKey: unknown,
+  userIdStr: string
+): { ok: true; key: string } | { ok: false; status: 400 | 403; message: string } {
+  if (typeof rawKey !== "string") {
+    return { ok: false, status: 400, message: "Invalid avatar storage key" };
   }
-  if (
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47 &&
-    buffer[4] === 0x0d &&
-    buffer[5] === 0x0a &&
-    buffer[6] === 0x1a &&
-    buffer[7] === 0x0a
-  ) {
-    return "image/png";
+  const key = rawKey.trim();
+  if (!key || key.includes("..") || key.includes("\\") || key.startsWith("/")) {
+    return { ok: false, status: 400, message: "Invalid avatar storage key" };
   }
-  if (
-    buffer.toString("ascii", 0, 4) === "RIFF" &&
-    buffer.toString("ascii", 8, 12) === "WEBP"
-  ) {
-    return "image/webp";
+  if (!key.startsWith("profiles/")) {
+    return { ok: false, status: 400, message: "Invalid avatar storage key" };
   }
-  return null;
+  const expectedPrefix = `profiles/${userIdStr}/`;
+  if (!key.startsWith(expectedPrefix)) {
+    return {
+      ok: false,
+      status: 403,
+      message: "Forbidden: avatar key does not belong to this user",
+    };
+  }
+  return { ok: true, key };
 }
 
 /**
  * Multi-resolution profile photo upload.
  *
- * The client resizes locally and posts up to three square JPEGs (128/256/512).
- * Storing all three means a 32px comment avatar downloads ~6 KB instead of the
- * full-size photo, while the profile header still gets a crisp 512px image.
+ * Supports:
+ *   1. JSON commit path for direct-to-B2 presigned uploads:
+ *      - { keys: { lg: "profiles/<uid>/...", md?: "...", sm?: "..." } }
+ *      - legacy single { key: "profiles/<uid>/..." }
+ *   2. Multipart fallback path (128 / 256 / 512 JPEGs).
  */
 export async function POST(req: NextRequest) {
   try {
@@ -74,25 +73,77 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const userIdStr = String(user._id);
+
+    // Rate limit: max 10 avatar uploads/commits per 10 minutes per user
+    const rate = await checkDistributedRateLimit(
+      `avatar:user:${userIdStr}`,
+      AVATAR_RATE_LIMIT_MAX,
+      AVATAR_RATE_LIMIT_WINDOW_MS
+    );
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Too many profile photo updates. Please try again later.",
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSec) },
+        }
+      );
+    }
+
     const contentType = req.headers.get("content-type") || "";
 
-    // Fast path: Direct-to-B2 presigned upload commit ({ key: "profiles/..." })
+    // Fast path: Direct-to-B2 presigned upload commit
     if (contentType.includes("application/json")) {
       const body = await req.json().catch(() => null);
-      const rawKey = typeof body?.key === "string" ? body.key.trim() : "";
-      if (!rawKey || !rawKey.startsWith("profiles/") || rawKey.includes("..")) {
+      if (!body || typeof body !== "object") {
         return NextResponse.json(
-          { success: false, message: "Invalid avatar storage key" },
+          { success: false, message: "Invalid commit payload" },
           { status: 400 }
         );
       }
 
-      // Store permanent non-expiring canonical URL in MongoDB; return fresh signed CDN URL to client
-      const canonicalUrl = getB2MediaUrl(rawKey);
+      const rawLg = body?.keys?.lg ?? body?.key;
+      const lgCheck = validateUserAvatarKey(rawLg, userIdStr);
+      if (!lgCheck.ok) {
+        return NextResponse.json(
+          { success: false, message: lgCheck.message },
+          { status: lgCheck.status }
+        );
+      }
+
+      let mdKey = lgCheck.key;
+      if (body?.keys?.md !== undefined && body?.keys?.md !== null && body?.keys?.md !== "") {
+        const mdCheck = validateUserAvatarKey(body.keys.md, userIdStr);
+        if (!mdCheck.ok) {
+          return NextResponse.json(
+            { success: false, message: mdCheck.message },
+            { status: mdCheck.status }
+          );
+        }
+        mdKey = mdCheck.key;
+      }
+
+      let smKey = mdKey;
+      if (body?.keys?.sm !== undefined && body?.keys?.sm !== null && body?.keys?.sm !== "") {
+        const smCheck = validateUserAvatarKey(body.keys.sm, userIdStr);
+        if (!smCheck.ok) {
+          return NextResponse.json(
+            { success: false, message: smCheck.message },
+            { status: smCheck.status }
+          );
+        }
+        smKey = smCheck.key;
+      }
+
+      // Store permanent non-expiring canonical URLs in MongoDB; return fresh signed CDN URLs to client
       const setFields = {
-        image: canonicalUrl,
-        imageMd: canonicalUrl,
-        imageSm: canonicalUrl,
+        image: getB2MediaUrl(lgCheck.key),
+        imageMd: getB2MediaUrl(mdKey),
+        imageSm: getB2MediaUrl(smKey),
       };
       const oldAvatarUrls = [user.image, (user as any).imageMd, (user as any).imageSm];
 
@@ -105,11 +156,14 @@ export async function POST(req: NextRequest) {
         .lean();
 
       after(async () => {
-        await deleteOldAvatarObjects(oldAvatarUrls, [canonicalUrl]).catch(() => {});
+        await deleteOldAvatarObjects(oldAvatarUrls, Object.values(setFields)).catch(() => {});
       });
 
-      const cdnUrl = resolveDirectCdnUrlIfMediaProxy(canonicalUrl);
-      const responseUrls = { image: cdnUrl, imageMd: cdnUrl, imageSm: cdnUrl };
+      const responseUrls = {
+        image: resolveDirectCdnUrlIfMediaProxy(setFields.image),
+        imageMd: resolveDirectCdnUrlIfMediaProxy(setFields.imageMd),
+        imageSm: resolveDirectCdnUrlIfMediaProxy(setFields.imageSm),
+      };
 
       return NextResponse.json(
         {
@@ -188,14 +242,13 @@ export async function POST(req: NextRequest) {
     }
 
     const ts = Date.now();
-    const userIdStr = String(user._id);
     const uploads = await Promise.all(
       prepared.map(async (item) => {
         const { url } = await uploadBufferToB2(
           item.buffer,
-          `avatar-${userIdStr}-${item.suffix}-${ts}.${item.extension}`,
+          `avatar-${item.suffix}-${ts}.${item.extension}`,
           item.mime,
-          "profiles"
+          `profiles/${userIdStr}`
         );
         return {
           column: item.column,

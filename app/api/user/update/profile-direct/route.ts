@@ -1,7 +1,8 @@
 import { after, NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
-import { getAuthenticatedUser } from "@/lib/userAuth";
+import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
+import { sniffImageMime } from "@/lib/uploadPolicy";
 import {
   deleteOldAvatarObjects,
   resolveDirectCdnUrlIfMediaProxy,
@@ -10,7 +11,10 @@ import {
 } from "@/lib/b2";
 
 const PROFILE_FIELDS =
-  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
+  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription hasCoreProfile isProfileCompleted";
+
+const DIRECT_RATE_LIMIT_MAX = 10;
+const DIRECT_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 
 export async function POST(req: NextRequest) {
   try {
@@ -26,7 +30,39 @@ export async function POST(req: NextRequest) {
 
     await connectMongo();
 
-    const body = await req.json();
+    const targetUser: any = await User.findOne({ email: userEmail })
+      .select("_id image imageMd imageSm")
+      .lean();
+
+    if (!targetUser) {
+      return NextResponse.json(
+        { success: false, message: "User not found" },
+        { status: 404 },
+      );
+    }
+
+    const userIdStr = String(targetUser._id);
+
+    // Rate limit: max 10 direct avatar uploads per 10 minutes per user
+    const rate = await checkDistributedRateLimit(
+      `profile-direct:user:${userIdStr}`,
+      DIRECT_RATE_LIMIT_MAX,
+      DIRECT_RATE_LIMIT_WINDOW_MS
+    );
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Too many profile photo updates. Please try again later.",
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSec) },
+        },
+      );
+    }
+
+    const body = await req.json().catch(() => null);
     const image = body?.image;
 
     if (typeof image !== "string" || !image.startsWith("data:image/")) {
@@ -43,8 +79,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let canonicalUrl = "";
-    const match = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    const match = image.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
     if (!match) {
       return NextResponse.json(
         { success: false, message: "Invalid image data URI format" },
@@ -52,15 +87,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const buffer = Buffer.from(match[1], "base64");
+    const detectedMime = sniffImageMime(buffer);
+    if (!detectedMime) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Invalid or unsupported image content. Use JPEG, PNG, or WebP.",
+        },
+        { status: 400 },
+      );
+    }
+
+    const ext =
+      detectedMime === "image/png"
+        ? "png"
+        : detectedMime === "image/webp"
+          ? "webp"
+          : "jpg";
+
+    let canonicalUrl = "";
     try {
-      const mime = match[1].toLowerCase();
-      const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
-      const buffer = Buffer.from(match[2], "base64");
       const { url } = await uploadBufferToB2(
         buffer,
         `avatar-direct-${Date.now()}.${ext}`,
-        mime,
-        "profiles"
+        detectedMime,
+        `profiles/${userIdStr}`
       );
       canonicalUrl = url;
     } catch (uploadErr) {
@@ -71,8 +123,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const prevUser: any = await User.findOneAndUpdate(
-      { email: userEmail },
+    const user = await User.findByIdAndUpdate(
+      targetUser._id,
       {
         $set: {
           image: canonicalUrl,
@@ -81,23 +133,14 @@ export async function POST(req: NextRequest) {
           updatedAt: new Date(),
         },
       },
-      { new: false },
+      { new: true },
     )
-      .select("_id image imageMd imageSm")
+      .select(PROFILE_FIELDS)
       .lean();
-
-    if (!prevUser) {
-      return NextResponse.json(
-        { success: false, message: "User not found" },
-        { status: 404 },
-      );
-    }
-
-    const user = await User.findById(prevUser._id).select(PROFILE_FIELDS).lean();
 
     after(async () => {
       await deleteOldAvatarObjects(
-        [prevUser.image, prevUser.imageMd, prevUser.imageSm],
+        [targetUser.image, targetUser.imageMd, targetUser.imageSm],
         [canonicalUrl]
       ).catch(() => {});
     });
