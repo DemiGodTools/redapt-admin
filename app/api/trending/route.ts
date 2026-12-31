@@ -4,11 +4,7 @@ import connectMongo from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Series } from "@/models/Series.model";
 import "@/models/Category.model";
-import {
-  buildWorkerlessB2CdnUrlSync,
-  getB2MediaDownloadAuthToken,
-  resolveDirectCdnUrlIfMediaProxy,
-} from "@/lib/b2";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 
 export const dynamic = "force-dynamic";
 
@@ -33,8 +29,7 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
   await connectMongo();
 
   // Trust atomic Series.joinedCount instead of scanning User.joinedSeries on every cache refresh.
-  const [b2Token, seriesAgg, rawTrending] = await Promise.all([
-    getB2MediaDownloadAuthToken(),
+  const [seriesAgg, rawTrending] = await Promise.all([
     Series.aggregate([
       {
         $project: {
@@ -135,7 +130,7 @@ async function buildTrendingPayload(): Promise<CachedTrendingPayload> {
         author: String(ch.author || "READAPT"),
         cover: resolveDirectCdnUrlIfMediaProxy(String(ch.cover || "")),
         ...(reqPlan === 0 && rawMedia
-          ? { streamUrl: buildWorkerlessB2CdnUrlSync(rawMedia, b2Token) }
+          ? { streamUrl: resolveDirectCdnUrlIfMediaProxy(rawMedia) }
           : {}),
         type: String(ch.type || "pdf"),
         for: reqPlan,

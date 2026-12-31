@@ -1,8 +1,44 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { getCdnSignedUrl } from "@/lib/b2";
+import { jwtVerify } from "jose";
+import connectMongo from "@/lib/connectMongo";
+import { Chapter } from "@/models/Chapter.model";
+import {
+  getCdnSignedUrl,
+  isProtectedMediaKey,
+  isPublicImageKey,
+} from "@/lib/b2";
 import { flushBandwidth, recordBandwidthEgress } from "@/lib/bandwidthTracker";
+import { getJwtVerifySecrets } from "@/lib/userAuth";
+import {
+  IS_EARLY_ACCESS_FREE,
+  getVerifiedUserAndEntitlement,
+} from "@/lib/verifyUserEntitlement";
 
 export const dynamic = "force-dynamic";
+
+async function hasValidAdminSession(req: NextRequest): Promise<boolean> {
+  const adminSecret =
+    req.headers.get("x-admin-secret") || req.headers.get("admin-secret");
+  if (
+    adminSecret &&
+    process.env.ADMIN_SECRET &&
+    adminSecret === process.env.ADMIN_SECRET
+  ) {
+    return true;
+  }
+
+  const cookieToken = req.cookies.get("adminToken")?.value;
+  if (!cookieToken || cookieToken === "undefined" || cookieToken === "null") {
+    return false;
+  }
+  for (const s of getJwtVerifySecrets()) {
+    try {
+      await jwtVerify(cookieToken, new TextEncoder().encode(s));
+      return true;
+    } catch {}
+  }
+  return false;
+}
 
 function guessMimeType(key: string): string {
   const ext = key.split(".").pop()?.toLowerCase();
@@ -47,39 +83,74 @@ export async function GET(
       return NextResponse.json({ error: "Missing media key" }, { status: 400 });
     }
 
-    const key = keySegments.join("/");
+    const key = keySegments.join("/").replace(/^\/+/, "");
+    const isImage = isPublicImageKey(key);
+    const isProtectedMedia = isProtectedMediaKey(key) || !isImage;
 
-    // Only treat actual image extensions or pure image folders as images.
-    // Never classify `chapters/` or `books/` blindly as images since PDFs/audios can live there.
-    const IMAGE_KEY_PREFIXES = [
-      "banners/",
-      "covers/",
-      "categories/",
-      "avatars/",
-      "profiles/",
-      "series/",
-    ];
-    const isImage =
-      /\.(jpe?g|jfif|png|webp|avif|heic|gif|svg|bmp)$/i.test(key) ||
-      IMAGE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
+    // 🔒 Security Lockdown: Protected media keys (`media/`, `chapters/`, `books/`, non-image assets)
+    // require a valid admin session OR authenticated user + plan entitlement before redirecting.
+    // This blocks unauthenticated curl / scraper requests with HTTP 401/403.
+    if (isProtectedMedia) {
+      const isAdmin = await hasValidAdminSession(req);
+      if (!isAdmin) {
+        await connectMongo();
+        const authResult = await getVerifiedUserAndEntitlement(req);
 
-    // Block direct incognito / browser address-bar downloads of protected audio/PDF assets
-    const secFetchDest = (req.headers.get("sec-fetch-dest") || "").toLowerCase();
-    const secFetchMode = (req.headers.get("sec-fetch-mode") || "").toLowerCase();
-    const acceptHeader = (req.headers.get("accept") || "").toLowerCase();
-    const hasAdminCookie = Boolean(req.cookies.get("adminToken")?.value);
-    const hasBearerToken = Boolean(req.headers.get("authorization")?.startsWith("Bearer "));
+        if (!authResult.user && !IS_EARLY_ACCESS_FREE) {
+          return NextResponse.json(
+            { error: "Unauthorized: authentication required" },
+            { status: 401 }
+          );
+        }
 
-    const isDirectBrowserNav =
-      secFetchDest === "document" ||
-      secFetchMode === "navigate" ||
-      (!isImage && acceptHeader.includes("text/html"));
+        // Reject completely unauthenticated non-browser scrapers even during early access
+        const hasBearerToken = Boolean(
+          req.headers.get("authorization")?.startsWith("Bearer ")
+        );
+        const secFetchDest = (req.headers.get("sec-fetch-dest") || "").toLowerCase();
+        const secFetchMode = (req.headers.get("sec-fetch-mode") || "").toLowerCase();
+        const acceptHeader = (req.headers.get("accept") || "").toLowerCase();
+        const isDirectBrowserNav =
+          secFetchDest === "document" ||
+          secFetchMode === "navigate" ||
+          acceptHeader.includes("text/html");
 
-    if (!isImage && isDirectBrowserNav && !hasAdminCookie && !hasBearerToken) {
-      return NextResponse.json(
-        { error: "Forbidden: Direct browser access is disabled" },
-        { status: 403 }
-      );
+        if (!authResult.user && !hasBearerToken) {
+          return NextResponse.json(
+            { error: "Unauthorized: valid session required to access media" },
+            { status: 401 }
+          );
+        }
+
+        if (isDirectBrowserNav && !hasBearerToken) {
+          return NextResponse.json(
+            { error: "Forbidden: Direct browser access is disabled" },
+            { status: 403 }
+          );
+        }
+
+        // Verify plan entitlement against the owning Chapter if one matches this key
+        const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const chapter = await Chapter.findOne({
+          media: { $regex: `${escapedKey}$` },
+        })
+          .select("for isFree planLevel requiredPlan")
+          .lean();
+
+        if (chapter) {
+          const ch: any = chapter;
+          const requiredPlan =
+            ch.isFree === true
+              ? 0
+              : Number(ch.requiredPlan ?? ch.planLevel ?? ch.for) || 0;
+          if (authResult.effectivePlan < requiredPlan) {
+            return NextResponse.json(
+              { error: "Forbidden: upgrade required to access this media" },
+              { status: 403 }
+            );
+          }
+        }
+      }
     }
 
     // Vercel Functions cap a response body at ~4.5 MB; anything bigger must
@@ -129,6 +200,16 @@ export async function GET(
             status: 200,
             headers,
           });
+        }
+
+        if (b2Res.status === 404) {
+          return NextResponse.json(
+            { error: "Media not found", code: "NOT_FOUND" },
+            {
+              status: 404,
+              headers: { "Cache-Control": "no-store, max-age=0" },
+            }
+          );
         }
 
         if (b2Res.ok && upstreamLength > MAX_PROXY_BYTES) {

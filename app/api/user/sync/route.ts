@@ -167,6 +167,8 @@ export async function POST(req: NextRequest) {
     }
 
     const updatedEntries: any[] = [];
+    const nowMs = Date.now();
+    const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
     for (const item of incomingProgress) {
       const chapterId = String(item?.chapterId || item?.chapter || "");
@@ -175,6 +177,32 @@ export async function POST(req: NextRequest) {
       const existing = existingById.get(chapterId);
       const existingReadtill = toPositiveInt(existing?.readtill);
       const existingTotal = toPositiveInt(existing?.total);
+      const existingUpdatedAtMs = existing?.readAt
+        ? new Date(existing.readAt).getTime()
+        : 0;
+
+      // Multi-device timestamp guard:
+      // Reject stale/offline writes when client sends an older `updatedAt` than MongoDB's `readAt`.
+      let incomingUpdatedAtMs = 0;
+      if (item?.updatedAt !== undefined && item?.updatedAt !== null && item?.updatedAt !== "") {
+        const parsedTs =
+          typeof item.updatedAt === "number"
+            ? item.updatedAt
+            : Number.isFinite(Number(item.updatedAt))
+            ? Number(item.updatedAt)
+            : Date.parse(String(item.updatedAt));
+        if (Number.isFinite(parsedTs) && parsedTs > 0) {
+          incomingUpdatedAtMs = Math.min(parsedTs, nowMs + MAX_FUTURE_SKEW_MS);
+        }
+      }
+
+      if (
+        incomingUpdatedAtMs > 0 &&
+        existingUpdatedAtMs > 0 &&
+        incomingUpdatedAtMs < existingUpdatedAtMs
+      ) {
+        continue;
+      }
 
       const incomingReadtill = toPositiveInt(item?.readtill);
       const incomingTotal = toPositiveInt(item?.total);
@@ -193,7 +221,7 @@ export async function POST(req: NextRequest) {
         chapter: new Types.ObjectId(chapterId),
         readtill: String(safeReadtill),
         total: String(safeTotal),
-        readAt: new Date(),
+        readAt: new Date(incomingUpdatedAtMs > 0 ? incomingUpdatedAtMs : nowMs),
       });
     }
 

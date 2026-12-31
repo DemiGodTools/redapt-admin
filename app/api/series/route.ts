@@ -3,10 +3,7 @@ import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { Series } from "@/models/Series.model";
 import { Chapter } from "@/models/Chapter.model"; // Population ke liye zaroori hai
-import {
-  getB2MediaDownloadAuthToken,
-  resolveDirectCdnUrlIfMediaProxy,
-} from "@/lib/b2";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 import "@/models/Category.model";
 
 export const dynamic = "force-dynamic";
@@ -16,20 +13,17 @@ export const revalidate = 0;
 export async function GET() {
   try {
     await connectMongo();
-    const [series] = await Promise.all([
-      Series.find({})
-        .select("-joinedBy")
-        .populate("category", "name")
-        .populate("subCategory", "name")
-        .populate("recommendationBookId", "title cover media")
-        .populate({
-          path: "chapters.content",
-          select: "title type cover isProtected author",
-        })
-        .sort({ createdAt: -1 })
-        .lean(),
-      getB2MediaDownloadAuthToken(),
-    ]);
+    const series = await Series.find({})
+      .select("-joinedBy")
+      .populate("category", "name")
+      .populate("subCategory", "name")
+      .populate("recommendationBookId", "title cover media")
+      .populate({
+        path: "chapters.content",
+        select: "title type cover isProtected author",
+      })
+      .sort({ createdAt: -1 })
+      .lean();
 
     const resolvedSeries = (series as any[]).map((s) => ({
       ...s,

@@ -57,93 +57,42 @@ export async function getB2SignedDownloadUrl(key: string, expiresInSeconds: numb
 const CDN_BASE_URL = (process.env.CDN_BASE_URL || "https://cdn.373767.xyz").replace(/\/+$/, "");
 const B2_CDN_BASE_URL = (process.env.B2_CDN_BASE_URL || "https://b2cdn.373767.xyz").replace(/\/+$/, "");
 
-// In-memory cache for Backblaze B2 native download authorization token (media/ prefix)
-// Valid for 6h on B2, refreshed every 2h (~12 Class C calls/day = $0)
-const B2_DL_TOKEN_VALID_SECONDS = 21600;
-const B2_DL_TOKEN_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
+export const PROTECTED_MEDIA_PREFIXES = ["media/", "chapters/", "books/"] as const;
+export const PUBLIC_IMAGE_PREFIXES = [
+  "covers/",
+  "banners/",
+  "categories/",
+  "series/",
+  "profiles/",
+  "avatars/",
+  "notifications/",
+] as const;
 
-let cachedB2MediaAuth: {
-  token: string;
-  apiUrl: string;
-  authToken: string;
-  bucketId: string;
-  expiresAt: number;
-} | null = null;
-let inFlightB2MediaAuth: Promise<string | null> | null = null;
+export function isPublicImageKey(key: string): boolean {
+  const clean = key.replace(/^\/+/, "").toLowerCase();
+  if (!clean) return false;
+  if (/\.(jpe?g|jfif|png|webp|avif|heic|gif|svg|bmp)$/i.test(clean)) {
+    return true;
+  }
+  return PUBLIC_IMAGE_PREFIXES.some((prefix) => clean.startsWith(prefix));
+}
+
+export function isProtectedMediaKey(key: string): boolean {
+  const clean = key.replace(/^\/+/, "").toLowerCase();
+  if (!clean) return false;
+  if (isPublicImageKey(clean)) return false;
+  return PROTECTED_MEDIA_PREFIXES.some((prefix) => clean.startsWith(prefix));
+}
 
 /**
- * Returns a cached Backblaze B2 native download authorization token scoped to `media/`.
- * Safe for concurrent callers (deduplicated in-flight request). Returns null on error so
- * callers can gracefully fall back to `resolveDirectCdnUrlIfMediaProxy`.
+ * DEPRECATED — Security Lockdown:
+ * Previously minted a bucket-wide (`fileNamePrefix: ""`) Backblaze B2 download
+ * authorization token valid for 6h and leaked it to clients, exposing every object
+ * in the private bucket. Retained only as a safe no-op returning `null` so all
+ * callers resolve per-key HMAC-signed URLs via `cdn.373767.xyz` instead.
  */
 export async function getB2MediaDownloadAuthToken(): Promise<string | null> {
-  const now = Date.now();
-  if (cachedB2MediaAuth && cachedB2MediaAuth.expiresAt > now) {
-    return cachedB2MediaAuth.token;
-  }
-  if (!b2KeyId || !b2AppKey) {
-    return null;
-  }
-  if (inFlightB2MediaAuth) {
-    return inFlightB2MediaAuth;
-  }
-
-  inFlightB2MediaAuth = (async () => {
-    try {
-      const creds = Buffer.from(`${b2KeyId}:${b2AppKey}`).toString("base64");
-      const authRes = await fetch("https://api.backblazeb2.com/b2api/v2/b2_authorize_account", {
-        headers: { Authorization: `Basic ${creds}` },
-      });
-      if (!authRes.ok) {
-        console.warn(`b2_authorize_account failed: HTTP ${authRes.status}`);
-        return null;
-      }
-      const authData = await authRes.json();
-      const bucketId = authData?.allowed?.bucketId;
-      const apiUrl = authData?.apiUrl;
-      const authorizationToken = authData?.authorizationToken;
-      if (!bucketId || !apiUrl || !authorizationToken) {
-        console.warn("b2_authorize_account missing bucketId/apiUrl/token");
-        return null;
-      }
-
-      const dlAuthRes = await fetch(`${apiUrl}/b2api/v2/b2_get_download_authorization`, {
-        method: "POST",
-        headers: {
-          Authorization: authorizationToken,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          bucketId,
-          fileNamePrefix: "", // Covers all 7 prefixes (media/, covers/, banners/, series/, profiles/, categories/, notifications/)
-          validDurationInSeconds: B2_DL_TOKEN_VALID_SECONDS,
-        }),
-      });
-      if (!dlAuthRes.ok) {
-        console.warn(`b2_get_download_authorization failed: HTTP ${dlAuthRes.status}`);
-        return null;
-      }
-      const dlAuthData = await dlAuthRes.json();
-      const token = String(dlAuthData?.authorizationToken || "").trim();
-      if (!token) return null;
-
-      cachedB2MediaAuth = {
-        token,
-        apiUrl,
-        authToken: authorizationToken,
-        bucketId,
-        expiresAt: Date.now() + B2_DL_TOKEN_CACHE_TTL_MS,
-      };
-      return token;
-    } catch (err) {
-      console.warn("getB2MediaDownloadAuthToken error:", err);
-      return null;
-    } finally {
-      inFlightB2MediaAuth = null;
-    }
-  })();
-
-  return inFlightB2MediaAuth;
+  return null;
 }
 
 function encodeB2KeyPath(key: string): string {
@@ -161,41 +110,27 @@ function encodeB2KeyPath(key: string): string {
 }
 
 /**
- * Synchronous formatter using a pre-fetched B2 download authorization token.
- * Builds workerless Cloudflare Orange-Cloud URLs:
- *   https://b2cdn.373767.xyz/file/<bucket>/<encodedKey>?Authorization=<token>
- * Falls back cleanly to `resolveDirectCdnUrlIfMediaProxy` for non-`media/` keys or if token is null.
+ * Synchronous formatter returning a per-key HMAC-signed Cloudflare CDN URL
+ * (`https://cdn.373767.xyz/<key>?exp=<ms>&sig=<hmac>`).
+ * Never emits a bucket-wide Backblaze `?Authorization=` token.
  */
 export function buildWorkerlessB2CdnUrlSync(
   mediaUrl?: string | null,
-  token?: string | null
+  _token?: string | null
 ): string {
-  if (!mediaUrl || typeof mediaUrl !== "string") return "";
-  const trimmed = mediaUrl.trim();
-  if (!trimmed || trimmed.startsWith("data:")) return trimmed;
-
-  if (token) {
-    const rawKey = extractB2KeyFromUrl(trimmed);
-    const key = rawKey ? rawKey.replace(/^file\/[^/]+\//, "") : null;
-    if (key) {
-      const encodedKey = encodeB2KeyPath(key);
-      return `${B2_CDN_BASE_URL}/file/${B2_BUCKET}/${encodedKey}?Authorization=${encodeURIComponent(token)}`;
-    }
-  }
-
-  return resolveDirectCdnUrlIfMediaProxy(trimmed);
+  return resolveDirectCdnUrlIfMediaProxy(mediaUrl);
 }
 
 /**
- * Async helper returning a workerless `b2cdn.373767.xyz` stream URL for PDF/audio `media/` objects
- * (zero JS Worker overhead, 250ms TTFB, $0 B2 Bandwidth Alliance egress).
+ * Async helper returning a per-key HMAC-signed Cloudflare CDN URL with an explicit
+ * `exp` timestamp parameter so the mobile client can proactively refresh before expiry.
  */
 export async function resolveWorkerlessMediaStreamUrl(
-  mediaUrl?: string | null
+  mediaUrl?: string | null,
+  expiresInSeconds: number = DEFAULT_CDN_EXP_BUCKET_SECONDS
 ): Promise<string> {
   if (!mediaUrl || typeof mediaUrl !== "string") return "";
-  const token = await getB2MediaDownloadAuthToken();
-  return buildWorkerlessB2CdnUrlSync(mediaUrl, token);
+  return resolveDirectCdnUrlIfMediaProxy(mediaUrl, expiresInSeconds);
 }
 
 function getCdnSigningSecret(): string {
@@ -209,10 +144,11 @@ function getCdnSigningSecret(): string {
 const DEFAULT_CDN_EXP_BUCKET_SECONDS = 21600; // 6h deterministic UTC bucket
 
 /**
- * Generates an expiring URL served through Cloudflare.
- * When a cached B2 download auth token is warm, routes directly through the workerless
- * Orange-Cloud CNAME (`b2cdn.373767.xyz`, 250ms TTFB, $0 B2 Bandwidth Alliance egress).
- * Falls back cleanly to the HMAC-signed Worker URL (`cdn.373767.xyz`) if cold.
+ * Generates a per-key expiring HMAC-signed URL served through Cloudflare CDN Worker:
+ *   https://cdn.373767.xyz/<encodedKey>?exp=<ms>&sig=<hmac>
+ * Always includes an explicit `exp` parameter (bucketed into coarse UTC windows so
+ * URLs and ETags stay byte-identical and edge-cacheable across requests).
+ * Never uses a bucket-wide Backblaze B2 `?Authorization=` token.
  */
 export function getCdnSignedUrl(
   key: string,
@@ -220,10 +156,6 @@ export function getCdnSignedUrl(
 ): string {
   const cleanKey = key.replace(/^\/+/, "");
   const encodedKey = encodeB2KeyPath(cleanKey);
-
-  if (cachedB2MediaAuth && cachedB2MediaAuth.expiresAt > Date.now()) {
-    return `${B2_CDN_BASE_URL}/file/${B2_BUCKET}/${encodedKey}?Authorization=${encodeURIComponent(cachedB2MediaAuth.token)}`;
-  }
 
   // Bucket expiration into coarse UTC windows (6h by default) so URLs and ETags stay
   // byte-identical across requests/users instead of busting cache every millisecond.

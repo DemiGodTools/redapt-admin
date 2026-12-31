@@ -2,10 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import connectDB from "@/lib/connectMongo";
 import { Category } from "@/models/Category.model";
 import { Chapter } from "@/models/Chapter.model";
-import {
-  getB2MediaDownloadAuthToken,
-  resolveDirectCdnUrlIfMediaProxy,
-} from "@/lib/b2";
+import { resolveDirectCdnUrlIfMediaProxy } from "@/lib/b2";
 import mongoose from "mongoose";
 
 export const dynamic = "force-dynamic";
@@ -16,10 +13,7 @@ export async function GET() {
     await connectDB();
 
     // Direct find use karein (Aggregation se zyada safe aur reliable)
-    const [allCategories] = await Promise.all([
-      Category.find({}).sort({ order: 1, name: 1 }).lean(),
-      getB2MediaDownloadAuthToken(),
-    ]);
+    const allCategories = await Category.find({}).sort({ order: 1, name: 1 }).lean();
 
     // JavaScript me clean tree structure banayein (Zero Aggregation crash risk)
     const resolveCatImage = (cat: any) => ({

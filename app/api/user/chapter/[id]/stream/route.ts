@@ -29,7 +29,9 @@ export async function GET(
 
     const [authResult, chapter] = await Promise.all([
       getVerifiedUserAndEntitlement(req),
-      Chapter.findById(id).select("media streamUrl duration title for type").lean(),
+      Chapter.findById(id)
+        .select("audio media streamUrl duration title for type isFree planLevel requiredPlan")
+        .lean(),
     ]);
 
     if (!chapter) {
@@ -39,7 +41,11 @@ export async function GET(
       );
     }
 
-    const requiredPlan = Number((chapter as any).for) || 0;
+    const ch: any = chapter;
+    const isExplicitlyFree = ch.isFree === true;
+    const requiredPlan = isExplicitlyFree
+      ? 0
+      : Number(ch.requiredPlan ?? ch.planLevel ?? ch.for) || 0;
     if (authResult.effectivePlan < requiredPlan) {
       return NextResponse.json(
         { success: false, message: "Upgrade required to access this chapter" },
@@ -47,18 +53,22 @@ export async function GET(
       );
     }
 
-    const rawMedia = String((chapter as any).streamUrl || (chapter as any).media || "").trim();
+    const rawMedia = String(ch.streamUrl || ch.audio || ch.media || "").trim();
+    // Always returns a per-key HMAC-signed URL with an explicit `?exp=<ms>&sig=<hmac>`
     const streamUrl = rawMedia ? await resolveWorkerlessMediaStreamUrl(rawMedia) : "";
-    const duration = Number((chapter as any).duration) || 0;
-    const title = String((chapter as any).title || "");
+    const expMatch = streamUrl.match(/[?&]exp=(\d+)/);
+    const expiresAt = expMatch ? Number(expMatch[1]) : undefined;
+    const duration = Number(ch.duration) || 0;
+    const title = String(ch.title || "");
 
     return NextResponse.json(
       {
         success: true,
         streamUrl,
-        media: String((chapter as any).media || rawMedia).trim(),
+        media: String(ch.media || rawMedia).trim(),
         duration,
         title,
+        ...(expiresAt ? { expiresAt } : {}),
       },
       {
         headers: {
