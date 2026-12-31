@@ -1,40 +1,59 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Types } from "mongoose";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
-import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
-import { checkDistributedRateLimit } from "@/lib/userAuth";
+import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
 import { RESERVED_USERNAMES } from "@/lib/reservedUsernames";
+import { findAvailableUsernameSuggestions } from "@/lib/usernameSuggestions";
 
 export const dynamic = "force-dynamic";
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
-// Letters (any script), numbers, spaces and the punctuation people actually
-// put in a display name. Blocks control characters, quotes and markup.
-const NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N} ._'-]*$/u;
 
 const PROFILE_FIELDS =
-  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
+  "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription hasCoreProfile isProfileCompleted";
 
-const cleanText = (value: unknown, max: number): string =>
+const cleanSingleLineText = (value: unknown, max: number): string =>
   typeof value === "string"
     ? value.replace(/\s+/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max)
     : "";
 
+const cleanMultilineBio = (value: unknown): string =>
+  typeof value === "string"
+    ? value
+        .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "\n")
+        // Strip ASCII control chars except newline (\n)
+        .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
+        // Collapse horizontal runs of spaces/tabs without flattening intentional newlines
+        .replace(/[ \t]+/g, " ")
+        // Trim trailing/leading spaces on each line
+        .split("\n")
+        .map((line) => line.trim())
+        .join("\n")
+        // Collapse 3+ consecutive newlines to a single blank line
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+    : "";
+
 /**
- * Lightweight profile edit used by the mobile "Edit profile" sheet.
+ * Lightweight, partial-update-safe profile edit endpoint used by the mobile
+ * "Edit profile" sheet.
  *
- * Unlike /update/profile-setup this does not populate likes/recent reads and
- * does not require profession/bio/interests to be resent just to rename the
- * account, so a rename is a single small round-trip.
+ * - Pure-crypto JWT auth (0 extra DB round-trip when username is unchanged).
+ * - Single atomic findOneAndUpdate for bio/name/profession/visibility/interests.
+ * - Preserves intentional multi-line bio formatting (normalized \n, max 160 chars).
+ * - Returns up to 3 available username suggestions on 409 conflict.
  */
 export async function POST(req: NextRequest) {
-  try {
-    // Must run before any query (including the auth lookup), otherwise Mongoose
-    // buffers the first request of a cold serverless invocation.
-    await connectMongo();
+  let requestedConflictUsername = "";
 
-    const { user } = await getVerifiedUserAndEntitlement(req);
-    if (!user) {
+  try {
+    // Pure-crypto JWT verification before touching MongoDB
+    const authUser = await getAuthenticatedUser(req);
+    const userEmail = authUser?.email?.toLowerCase().trim() || null;
+
+    if (!userEmail) {
       return NextResponse.json(
         { success: false, message: "Unauthorized. Please log in again." },
         { status: 401 }
@@ -52,22 +71,22 @@ export async function POST(req: NextRequest) {
     const updates: Record<string, unknown> = {};
     const errors: Record<string, string> = {};
 
+    // Partial-field updates only: validate strictly what was explicitly provided
     if (body.name !== undefined) {
-      const name = cleanText(body.name, 40);
+      const name = cleanSingleLineText(body.name, 40);
       if (name.length < 2) {
         errors.name = "Name must be at least 2 characters";
       } else if (name.length > 40) {
         errors.name = "Name must be 40 characters or fewer";
-      } else if (!NAME_PATTERN.test(name)) {
-        errors.name = "Name contains characters that are not allowed";
       } else {
         updates.name = name;
       }
     }
 
+    const rawUsername = body.username !== undefined ? body.username : body.userId;
     let nextUsername: string | null = null;
-    if (body.username !== undefined) {
-      const username = String(body.username || "").trim().toLowerCase();
+    if (rawUsername !== undefined) {
+      const username = String(rawUsername ?? "").trim().toLowerCase();
       if (!USERNAME_PATTERN.test(username)) {
         errors.username = "Use 3–20 letters, numbers or underscores";
       } else if (RESERVED_USERNAMES.has(username)) {
@@ -78,7 +97,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.bio !== undefined) {
-      const bio = typeof body.bio === "string" ? body.bio.replace(/\s+/g, " ").trim() : "";
+      const bio = cleanMultilineBio(body.bio);
       if (bio.length > 160) {
         errors.bio = "Bio must be 160 characters or fewer";
       } else {
@@ -87,7 +106,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.profession !== undefined) {
-      const cleanedProfession = cleanText(body.profession, 40);
+      const cleanedProfession = cleanSingleLineText(body.profession, 60);
       updates.profession = cleanedProfession;
       if (cleanedProfession.length > 0) {
         updates.isProfileCompleted = true;
@@ -98,7 +117,7 @@ export async function POST(req: NextRequest) {
       const interests = Array.isArray(body.interests)
         ? body.interests
             .filter((item: unknown): item is string => typeof item === "string")
-            .map((item: string) => cleanText(item, 32))
+            .map((item: string) => cleanSingleLineText(item, 32))
             .filter(Boolean)
             .slice(0, 12)
         : [];
@@ -109,58 +128,99 @@ export async function POST(req: NextRequest) {
       updates.visibility = body.visibility === "Private" ? "Private" : "Public";
     }
 
-    let usernameConflict = false;
-    if (nextUsername && nextUsername !== user.userId) {
-      const rateLimit = await checkDistributedRateLimit(
-        `update-username:user:${user._id.toString()}`,
-        5,
-        3_600_000
+    if (Object.keys(errors).length > 0) {
+      return NextResponse.json(
+        { success: false, message: Object.values(errors)[0], errors },
+        { status: 400 }
       );
-      if (!rateLimit.allowed) {
+    }
+
+    await connectMongo();
+
+    const userFilter: Record<string, any> =
+      authUser?.userId && Types.ObjectId.isValid(String(authUser.userId))
+        ? { _id: authUser.userId }
+        : { email: userEmail };
+
+    // Only touch username rate-limit & conflict checks when a username field was actually sent
+    if (nextUsername) {
+      requestedConflictUsername = nextUsername;
+
+      const currentUser: any = await User.findOne(userFilter)
+        .select("_id userId")
+        .lean();
+
+      if (!currentUser) {
         return NextResponse.json(
-          {
-            success: false,
-            message: "Too many username changes. Please try again later.",
-          },
-          {
-            status: 429,
-            headers: { "Retry-After": String(rateLimit.retryAfterSec) },
-          }
+          { success: false, message: "User not found" },
+          { status: 404 }
         );
       }
 
-      const taken = await User.findOne({
-        userId: nextUsername,
-        _id: { $ne: user._id },
-      })
-        .select("_id")
-        .lean();
-      if (taken) {
-        usernameConflict = true;
-        errors.username = "That username is already taken";
-      } else {
+      if (nextUsername !== currentUser.userId) {
+        const rateLimit = await checkDistributedRateLimit(
+          `update-username:user:${currentUser._id.toString()}`,
+          5,
+          3_600_000
+        );
+        if (!rateLimit.allowed) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: "Too many username changes. Please try again later.",
+            },
+            {
+              status: 429,
+              headers: { "Retry-After": String(rateLimit.retryAfterSec) },
+            }
+          );
+        }
+
+        const taken = await User.exists({
+          userId: nextUsername,
+          _id: { $ne: currentUser._id },
+        });
+        if (taken) {
+          const suggestions = await findAvailableUsernameSuggestions(nextUsername, 3);
+          return NextResponse.json(
+            {
+              success: false,
+              message: "That username is already taken",
+              errors: { username: "That username is already taken" },
+              suggestions,
+            },
+            { status: 409 }
+          );
+        }
+
         updates.userId = nextUsername;
         updates.usernameLastChangedAt = new Date();
       }
     }
 
-    if (Object.keys(errors).length > 0) {
-      const isConflictOnly = usernameConflict && Object.keys(errors).length === 1;
-      return NextResponse.json(
-        { success: false, message: Object.values(errors)[0], errors },
-        { status: isConflictOnly ? 409 : 400 }
-      );
-    }
-
     if (Object.keys(updates).length === 0) {
+      // Caller sent only their unchanged current username — return fresh user profile cleanly
+      if (nextUsername) {
+        const existing = await User.findOne(userFilter).select(PROFILE_FIELDS).lean();
+        if (!existing) {
+          return NextResponse.json(
+            { success: false, message: "User not found" },
+            { status: 404 }
+          );
+        }
+        return NextResponse.json(
+          { success: true, message: "Profile updated", user: existing },
+          { headers: { "Cache-Control": "private, no-store" } }
+        );
+      }
       return NextResponse.json(
         { success: false, message: "Nothing to update" },
         { status: 400 }
       );
     }
 
-    const updated = await User.findByIdAndUpdate(
-      user._id,
+    const updated = await User.findOneAndUpdate(
+      userFilter,
       { $set: updates },
       { new: true, runValidators: true }
     )
@@ -182,8 +242,18 @@ export async function POST(req: NextRequest) {
     console.error("UPDATE DETAILS ERROR:", error);
     // Mongo duplicate key from a concurrent rename.
     if (error?.code === 11000) {
+      const suggestions = requestedConflictUsername
+        ? await findAvailableUsernameSuggestions(requestedConflictUsername, 3).catch(
+            () => []
+          )
+        : [];
       return NextResponse.json(
-        { success: false, message: "That username is already taken" },
+        {
+          success: false,
+          message: "That username is already taken",
+          errors: { username: "That username is already taken" },
+          suggestions,
+        },
         { status: 409 }
       );
     }
