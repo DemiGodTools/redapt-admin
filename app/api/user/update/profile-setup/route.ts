@@ -5,29 +5,13 @@ import { Referral } from "@/models/Referral.model";
 import { logActivity } from "@/lib/activityLogger";
 import { resolveUserAvatarFields } from "@/lib/b2";
 import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
+import { RESERVED_USERNAMES } from "@/lib/reservedUsernames";
+import { findAvailableUsernameSuggestions } from "@/lib/usernameSuggestions";
 
 export const dynamic = "force-dynamic";
 
 const PROFILE_FIELDS =
   "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription hasCoreProfile isProfileCompleted";
-
-const RESERVED_USERNAMES = new Set([
-  "admin",
-  "administrator",
-  "readapt",
-  "root",
-  "support",
-  "help",
-  "official",
-  "moderator",
-  "system",
-  "api",
-  "dev",
-  "developer",
-  "guest",
-  "null",
-  "undefined",
-]);
 
 function normalizeVisibility(body: any): "Public" | "Private" | null {
   if (body?.isPrivate === true) return "Private";
@@ -39,6 +23,7 @@ function normalizeVisibility(body: any): "Public" | "Private" | null {
 }
 
 export async function POST(req: NextRequest) {
+  let requestedConflictUsername = "";
   try {
     const authUser = await getAuthenticatedUser(req);
     const userEmail = authUser?.email || null;
@@ -67,25 +52,25 @@ export async function POST(req: NextRequest) {
     // Explicit skip for onboarding (marks Tier 2 skipped / completed so user enters Home)
     if (skipOnboarding === true) {
       await connectMongo();
-      const existing = await User.findOne({ email: userEmail }).select("_id hasCoreProfile");
-      if (!existing) {
-        return NextResponse.json({ success: false, message: "User not found" }, { status: 404 });
-      }
       const updatePatch: Record<string, any> = { isProfileCompleted: true };
       if (tier !== 2) {
         updatePatch.hasCoreProfile = true;
       }
-      const updated = await User.findByIdAndUpdate(
-        existing._id,
+      const updated = await User.findOneAndUpdate(
+        { email: userEmail },
         { $set: updatePatch },
         { new: true }
       )
         .select(PROFILE_FIELDS)
         .lean();
 
+      if (!updated) {
+        return NextResponse.json({ success: false, message: "User not found" }, { status: 404 });
+      }
+
       return NextResponse.json({
         success: true,
-        user: updated ? resolveUserAvatarFields(updated as any) : updated,
+        user: resolveUserAvatarFields(updated as any),
       });
     }
 
@@ -94,42 +79,46 @@ export async function POST(req: NextRequest) {
 
     await connectMongo();
 
-    const currentUser = await User.findOne({ email: userEmail });
-    if (!currentUser) {
-      return NextResponse.json(
-        { success: false, message: "User not found" },
-        { status: 404 }
-      );
-    }
-
     // ----------------------------------------------------------------------
     // Tier 2: Profile Polish (Optional Profession, Bio, Interests)
+    // Single atomic findOneAndUpdate — zero extra reads before or after.
     // Avatar URLs are strictly managed by /api/user/avatar (never overwritten here).
     // ----------------------------------------------------------------------
     if (isTier2) {
+      const updateFields: Record<string, any> = {
+        hasCoreProfile: true,
+        isProfileCompleted: true,
+      };
       if (typeof profession === "string") {
-        currentUser.profession = profession.trim().slice(0, 60);
+        updateFields.profession = profession.trim().slice(0, 60);
       }
       if (typeof bio === "string") {
-        currentUser.bio = bio.trim().slice(0, 160);
+        updateFields.bio = bio.trim().slice(0, 160);
       }
       if (Array.isArray(interests)) {
-        currentUser.interests = interests
+        updateFields.interests = interests
           .filter((i: unknown): i is string => typeof i === "string" && i.trim().length > 0)
           .slice(0, 12);
       }
-      currentUser.hasCoreProfile = true;
-      currentUser.isProfileCompleted = true;
 
-      await currentUser.save();
-
-      const slimUser = await User.findById(currentUser._id)
+      const slimUser: any = await User.findOneAndUpdate(
+        { email: userEmail },
+        { $set: updateFields },
+        { new: true }
+      )
         .select(PROFILE_FIELDS)
         .lean();
 
-      const userIdStr = currentUser._id.toString();
-      const userNameStr = currentUser.name || userEmail;
-      const userHandleStr = currentUser.userId;
+      if (!slimUser) {
+        return NextResponse.json(
+          { success: false, message: "User not found" },
+          { status: 404 }
+        );
+      }
+
+      const userIdStr = slimUser._id.toString();
+      const userNameStr = slimUser.name || userEmail;
+      const userHandleStr = slimUser.userId;
 
       after(async () => {
         await logActivity({
@@ -146,7 +135,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         message: "Profile updated successfully!",
-        user: slimUser ? resolveUserAvatarFields(slimUser as any) : slimUser,
+        user: resolveUserAvatarFields(slimUser),
       });
     }
 
@@ -163,6 +152,8 @@ export async function POST(req: NextRequest) {
 
     const rawHandle = typeof username === "string" ? username : typeof bodyUserId === "string" ? bodyUserId : "";
     const cleanUsername = rawHandle.trim().toLowerCase();
+    requestedConflictUsername = cleanUsername;
+
     if (cleanUsername.length < 3 || cleanUsername.length > 20) {
       return NextResponse.json(
         { success: false, message: "Username must be between 3 and 20 characters" },
@@ -196,6 +187,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Lightweight metadata projection (avoids loading full user doc with likes/recentReads)
+    const currentUser: any = await User.findOne({ email: userEmail })
+      .select("_id userId isProfileCompleted referredBy")
+      .lean();
+
+    if (!currentUser) {
+      return NextResponse.json(
+        { success: false, message: "User not found" },
+        { status: 404 }
+      );
+    }
+
     // Check username uniqueness; rate-limit returning users who already completed onboarding
     const usernameChanged = currentUser.userId !== cleanUsername;
     if (usernameChanged) {
@@ -219,16 +222,19 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const existingUser = await User.findOne({
+      const existingUser = await User.exists({
         userId: cleanUsername,
         _id: { $ne: currentUser._id },
-      })
-        .select("_id")
-        .lean();
+      });
 
       if (existingUser) {
+        const suggestions = await findAvailableUsernameSuggestions(cleanUsername, 3);
         return NextResponse.json(
-          { success: false, message: "This username is already taken. Please choose another." },
+          {
+            success: false,
+            message: "This username is already taken. Please choose another.",
+            suggestions,
+          },
           { status: 409 }
         );
       }
@@ -236,34 +242,45 @@ export async function POST(req: NextRequest) {
 
     const cleanVisibility: "Public" | "Private" = requestedVisibility || "Public";
 
-    currentUser.name = cleanName;
-    currentUser.userId = cleanUsername;
-    currentUser.visibility = cleanVisibility;
-    currentUser.hasCoreProfile = true;
+    const updateFields: Record<string, any> = {
+      name: cleanName,
+      userId: cleanUsername,
+      visibility: cleanVisibility,
+      hasCoreProfile: true,
+    };
 
     if (usernameChanged) {
-      currentUser.usernameLastChangedAt = new Date();
+      updateFields.usernameLastChangedAt = new Date();
     }
 
     if (!isTier1) {
-      currentUser.profession = cleanProfession;
-      currentUser.bio = typeof bio === "string" ? bio.trim().slice(0, 160) : "";
-      currentUser.interests = Array.isArray(interests)
+      updateFields.profession = cleanProfession;
+      updateFields.bio = typeof bio === "string" ? bio.trim().slice(0, 160) : "";
+      updateFields.interests = Array.isArray(interests)
         ? interests
             .filter((i: unknown): i is string => typeof i === "string" && i.trim().length > 0)
             .slice(0, 12)
         : [];
-      currentUser.isProfileCompleted = true;
+      updateFields.isProfileCompleted = true;
     }
 
     // NOTE: We intentionally do NOT overwrite currentUser.image here.
     // /api/user/avatar is the single source of truth for canonical B2 avatar URLs.
-
-    await currentUser.save();
-
-    const slimUser = await User.findById(currentUser._id)
+    // Single atomic update returning slim projected profile (eliminates extra findById round-trip)
+    const slimUser: any = await User.findOneAndUpdate(
+      { email: userEmail },
+      { $set: updateFields },
+      { new: true }
+    )
       .select(PROFILE_FIELDS)
       .lean();
+
+    if (!slimUser) {
+      return NextResponse.json(
+        { success: false, message: "User not found" },
+        { status: 404 }
+      );
+    }
 
     const hasReferrer = Boolean(currentUser.referredBy);
     const userObjectId = currentUser._id;
@@ -293,15 +310,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: isTier1 ? "Core profile saved!" : "Profile updated successfully!",
-      user: slimUser ? resolveUserAvatarFields(slimUser as any) : slimUser,
+      user: resolveUserAvatarFields(slimUser),
     });
   } catch (error: any) {
     console.error("Profile setup error:", error);
     if (error?.code === 11000) {
       const key = error?.keyPattern ? Object.keys(error.keyPattern)[0] : "userId";
       if (key === "userId") {
+        const suggestions = requestedConflictUsername
+          ? await findAvailableUsernameSuggestions(requestedConflictUsername, 3)
+          : [];
         return NextResponse.json(
-          { success: false, message: "This username is already taken. Please choose another." },
+          {
+            success: false,
+            message: "This username is already taken. Please choose another.",
+            suggestions,
+          },
           { status: 409 }
         );
       }

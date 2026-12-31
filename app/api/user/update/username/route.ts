@@ -2,29 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { User } from "@/models/User.model";
 import connectMongo from "@/lib/connectMongo";
 import { checkDistributedRateLimit, getAuthenticatedUser } from "@/lib/userAuth";
+import { RESERVED_USERNAMES } from "@/lib/reservedUsernames";
 
 export const dynamic = "force-dynamic";
 
 const PROFILE_FIELDS =
   "_id email name userId image imageMd imageSm bio profession interests visibility profileLevel joinedSeries correctAnsStreak streakData subscription isProfileCompleted";
-
-const RESERVED_USERNAMES = new Set([
-  "admin",
-  "administrator",
-  "readapt",
-  "root",
-  "support",
-  "help",
-  "official",
-  "moderator",
-  "system",
-  "api",
-  "dev",
-  "developer",
-  "guest",
-  "null",
-  "undefined",
-]);
 
 export async function POST(req: NextRequest) {
   try {

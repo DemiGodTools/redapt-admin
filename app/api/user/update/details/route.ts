@@ -3,26 +3,9 @@ import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { getVerifiedUserAndEntitlement } from "@/lib/verifyUserEntitlement";
 import { checkDistributedRateLimit } from "@/lib/userAuth";
+import { RESERVED_USERNAMES } from "@/lib/reservedUsernames";
 
 export const dynamic = "force-dynamic";
-
-const RESERVED_USERNAMES = new Set([
-  "admin",
-  "administrator",
-  "readapt",
-  "root",
-  "support",
-  "help",
-  "official",
-  "moderator",
-  "system",
-  "api",
-  "dev",
-  "developer",
-  "guest",
-  "null",
-  "undefined",
-]);
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,20}$/;
 // Letters (any script), numbers, spaces and the punctuation people actually
@@ -126,6 +109,7 @@ export async function POST(req: NextRequest) {
       updates.visibility = body.visibility === "Private" ? "Private" : "Public";
     }
 
+    let usernameConflict = false;
     if (nextUsername && nextUsername !== user.userId) {
       const rateLimit = await checkDistributedRateLimit(
         `update-username:user:${user._id.toString()}`,
@@ -152,6 +136,7 @@ export async function POST(req: NextRequest) {
         .select("_id")
         .lean();
       if (taken) {
+        usernameConflict = true;
         errors.username = "That username is already taken";
       } else {
         updates.userId = nextUsername;
@@ -160,9 +145,10 @@ export async function POST(req: NextRequest) {
     }
 
     if (Object.keys(errors).length > 0) {
+      const isConflictOnly = usernameConflict && Object.keys(errors).length === 1;
       return NextResponse.json(
         { success: false, message: Object.values(errors)[0], errors },
-        { status: 400 }
+        { status: isConflictOnly ? 409 : 400 }
       );
     }
 
