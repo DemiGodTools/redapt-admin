@@ -146,6 +146,20 @@ export async function getB2MediaDownloadAuthToken(): Promise<string | null> {
   return inFlightB2MediaAuth;
 }
 
+function encodeB2KeyPath(key: string): string {
+  return key
+    .replace(/^\/+/, "")
+    .split("/")
+    .map((seg) => {
+      try {
+        return encodeURIComponent(decodeURIComponent(seg));
+      } catch {
+        return encodeURIComponent(seg);
+      }
+    })
+    .join("/");
+}
+
 /**
  * Synchronous formatter using a pre-fetched B2 download authorization token.
  * Builds workerless Cloudflare Orange-Cloud URLs:
@@ -164,16 +178,7 @@ export function buildWorkerlessB2CdnUrlSync(
     const rawKey = extractB2KeyFromUrl(trimmed);
     const key = rawKey ? rawKey.replace(/^file\/[^/]+\//, "") : null;
     if (key) {
-      const encodedKey = key
-        .split("/")
-        .map((seg) => {
-          try {
-            return encodeURIComponent(decodeURIComponent(seg));
-          } catch {
-            return encodeURIComponent(seg);
-          }
-        })
-        .join("/");
+      const encodedKey = encodeB2KeyPath(key);
       return `${B2_CDN_BASE_URL}/file/${B2_BUCKET}/${encodedKey}?Authorization=${encodeURIComponent(token)}`;
     }
   }
@@ -201,24 +206,29 @@ function getCdnSigningSecret(): string {
   return secret;
 }
 
+const DEFAULT_CDN_EXP_BUCKET_SECONDS = 21600; // 6h deterministic UTC bucket
+
 /**
  * Generates an expiring URL served through Cloudflare.
  * When a cached B2 download auth token is warm, routes directly through the workerless
  * Orange-Cloud CNAME (`b2cdn.373767.xyz`, 250ms TTFB, $0 B2 Bandwidth Alliance egress).
  * Falls back cleanly to the HMAC-signed Worker URL (`cdn.373767.xyz`) if cold.
  */
-export function getCdnSignedUrl(key: string, expiresInSeconds: number = 21600): string {
+export function getCdnSignedUrl(
+  key: string,
+  expiresInSeconds: number = DEFAULT_CDN_EXP_BUCKET_SECONDS
+): string {
   const cleanKey = key.replace(/^\/+/, "");
-  const encodedKey = cleanKey.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeB2KeyPath(cleanKey);
 
   if (cachedB2MediaAuth && cachedB2MediaAuth.expiresAt > Date.now()) {
     return `${B2_CDN_BASE_URL}/file/${B2_BUCKET}/${encodedKey}?Authorization=${encodeURIComponent(cachedB2MediaAuth.token)}`;
   }
 
-  // Bucket expiration into coarse UTC windows (e.g., 6h) so URLs and ETags stay
+  // Bucket expiration into coarse UTC windows (6h by default) so URLs and ETags stay
   // byte-identical across requests/users instead of busting cache every millisecond.
-  const bucketMs = Math.max(60, expiresInSeconds) * 1000;
-  const exp = String(Math.ceil(Date.now() / bucketMs) * bucketMs + bucketMs);
+  const bucketMs = Math.max(60, expiresInSeconds || DEFAULT_CDN_EXP_BUCKET_SECONDS) * 1000;
+  const exp = String(Math.floor(Date.now() / bucketMs) * bucketMs + bucketMs * 2);
   const sig = crypto
     .createHmac("sha256", getCdnSigningSecret())
     .update(`${cleanKey}:${exp}`)

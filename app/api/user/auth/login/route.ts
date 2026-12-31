@@ -12,7 +12,11 @@ import { Comment } from "@/models/Comment.model";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { checkRateLimit, getClientIp, getJwtSigningSecret } from "@/lib/userAuth";
 import { getSystemRemoteConfig } from "@/lib/remoteConfig";
-import { resolveDirectCdnUrlIfMediaProxy, resolveUserAvatarFields } from "@/lib/b2";
+import {
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+  resolveUserAvatarFields,
+} from "@/lib/b2";
 
 const GOOGLE_JWKS = createRemoteJWKSet(
   new URL("https://www.googleapis.com/oauth2/v3/certs")
@@ -434,6 +438,7 @@ export async function POST(req: Request) {
 
       userObj = populatedUser || (user.toObject ? user.toObject() : { ...user });
     }
+    await getB2MediaDownloadAuthToken();
     userObj = resolveUserAvatarFields(userObj);
     if (Array.isArray(userObj.likes)) {
       userObj.likes = userObj.likes.map((ch: any) =>

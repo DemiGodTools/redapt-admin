@@ -8,7 +8,11 @@ import { validateAndRollStreak } from "@/lib/streakHelper";
 import { ensureUserReferralCode } from "@/lib/referralHelper";
 import { getAuthenticatedUser } from "@/lib/userAuth";
 import { IS_EARLY_ACCESS_FREE } from "@/lib/verifyUserEntitlement";
-import { resolveDirectCdnUrlIfMediaProxy, resolveUserAvatarFields } from "@/lib/b2";
+import {
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+  resolveUserAvatarFields,
+} from "@/lib/b2";
 import { attachSeriesMetadataToChapters } from "@/lib/seriesResolver";
 import { getSystemRemoteConfig } from "@/lib/remoteConfig";
 
@@ -79,6 +83,11 @@ export async function GET(req: NextRequest) {
       }
     ).catch(() => {});
 
+    const [remoteConfig] = await Promise.all([
+      getSystemRemoteConfig(),
+      getB2MediaDownloadAuthToken(),
+    ]);
+
     const effectivePlan = IS_EARLY_ACCESS_FREE ? 3 : (user.subscription?.plan ?? 0);
     if (Array.isArray((user as any).recentReads)) {
       (user as any).recentReads = (user as any).recentReads.map((entry: any) => {
@@ -125,7 +134,6 @@ export async function GET(req: NextRequest) {
       await attachSeriesMetadataToChapters(chaptersToEnrich);
     }
 
-    const remoteConfig = await getSystemRemoteConfig();
     const userObj = {
       ...resolveUserAvatarFields(user as any),
       isEarlyBadgeLive: remoteConfig.isEarlyBadgeLive,

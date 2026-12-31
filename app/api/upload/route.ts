@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { uploadBufferToB2 } from "@/lib/b2";
+import { PutObjectCommand } from "@aws-sdk/client-s3";
+import { b2Client, B2_BUCKET, getB2MediaUrl, uploadBufferToB2 } from "@/lib/b2";
 import {
   isAllowedUploadMime,
   isUploadAuthorized,
@@ -16,6 +17,18 @@ const OPTIMIZABLE_IMAGE_TYPES = new Set([
   "image/avif",
   "image/tiff",
 ]);
+
+const THUMB_WIDTH = 320;
+const THUMB_QUALITY = 78;
+const THUMB_FOLDERS = new Set([
+  "covers",
+  "banners",
+  "categories",
+  "series",
+  "notifications",
+  "media",
+]);
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 function getMaxWidthForFolder(folder: string): number {
   const lower = folder.toLowerCase();
@@ -65,21 +78,43 @@ export async function POST(req: NextRequest) {
     let buffer: Buffer = Buffer.from(arrayBuffer);
     let uploadName = file.name || `upload-${Date.now()}`;
     let uploadType = originalType;
+    let thumbBuffer: Buffer | null = null;
 
-    // Compress & resize raster images to WebP at upload time.
+    // Compress & resize raster images to WebP at upload time, and generate a
+    // deterministic 320px `-sm.webp` thumbnail sibling for catalog/list views.
     // Lazy-load sharp so a missing native binary never crashes route initialization.
     if (OPTIMIZABLE_IMAGE_TYPES.has(uploadType)) {
       try {
         const { default: sharp } = await import("sharp");
         const maxWidth = getMaxWidthForFolder(folder);
-        buffer = await sharp(buffer)
-          .rotate() // auto-orient based on EXIF
-          .resize({ width: maxWidth, withoutEnlargement: true })
-          .webp({ quality: 82 })
-          .toBuffer();
+        const isAlreadyWebp = uploadType === "image/webp";
+        let skipPrimaryReencode = false;
+
+        if (isAlreadyWebp) {
+          const meta = await sharp(buffer).metadata().catch(() => null);
+          if (meta?.width && meta.width <= maxWidth) {
+            skipPrimaryReencode = true;
+          }
+        }
+
+        if (!skipPrimaryReencode) {
+          buffer = await sharp(buffer)
+            .rotate() // auto-orient based on EXIF
+            .resize({ width: maxWidth, withoutEnlargement: true })
+            .webp({ quality: 82 })
+            .toBuffer();
+        }
 
         uploadName = uploadName.replace(/\.[^/.]+$/, "") + ".webp";
         uploadType = "image/webp";
+
+        if (THUMB_FOLDERS.has(folder.toLowerCase())) {
+          thumbBuffer = await sharp(buffer)
+            .rotate()
+            .resize({ width: THUMB_WIDTH, withoutEnlargement: true })
+            .webp({ quality: THUMB_QUALITY })
+            .toBuffer();
+        }
       } catch (imgErr) {
         console.warn("Image optimization skipped, uploading original:", imgErr);
       }
@@ -92,12 +127,34 @@ export async function POST(req: NextRequest) {
       folder
     );
 
+    let thumbKey: string | undefined;
+    let thumbUrl: string | undefined;
+    if (thumbBuffer && /\.webp$/i.test(result.key)) {
+      const candidateThumbKey = result.key.replace(/\.webp$/i, "-sm.webp");
+      try {
+        await b2Client.send(
+          new PutObjectCommand({
+            Bucket: B2_BUCKET,
+            Key: candidateThumbKey,
+            Body: thumbBuffer,
+            ContentType: "image/webp",
+            CacheControl: IMMUTABLE_CACHE_CONTROL,
+          })
+        );
+        thumbKey = candidateThumbKey;
+        thumbUrl = getB2MediaUrl(candidateThumbKey);
+      } catch (thumbErr) {
+        console.warn("Thumbnail upload skipped:", thumbErr);
+      }
+    }
+
     return NextResponse.json({
       success: true,
       url: result.url,
       key: result.key,
       name: uploadName,
       size: buffer.length,
+      ...(thumbKey && thumbUrl ? { thumbKey, thumbUrl } : {}),
     });
   } catch (error: any) {
     console.error("Backblaze B2 Upload Error:", error);

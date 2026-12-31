@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import connectMongo from "@/lib/connectMongo";
 import { User } from "@/models/User.model";
 import { checkRateLimit } from "@/lib/rateLimit";
+import {
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 
 export const dynamic = "force-dynamic";
 
@@ -122,11 +126,17 @@ async function handleVerify(
 
   const cached = getCachedReferrer(cleanCode);
   if (cached) {
+    await getB2MediaDownloadAuthToken();
     return NextResponse.json(
       {
         success: true,
         valid: true,
-        referrer: cached.referrer,
+        referrer: {
+          ...cached.referrer,
+          image: cached.referrer.image
+            ? resolveDirectCdnUrlIfMediaProxy(cached.referrer.image)
+            : null,
+        },
       },
       { headers: allowEdgeCache ? CACHE_VALID_HEADERS : CACHE_NONE_HEADERS }
     );
@@ -134,12 +144,15 @@ async function handleVerify(
 
   await connectMongo();
 
-  const referrer = await User.findOne({
-    referralCode: cleanCode,
-    deletionStatus: { $ne: "PENDING_DELETION" },
-  })
-    .select("_id name userId image imageSm")
-    .lean();
+  const [referrer] = await Promise.all([
+    User.findOne({
+      referralCode: cleanCode,
+      deletionStatus: { $ne: "PENDING_DELETION" },
+    })
+      .select("_id name userId image imageSm")
+      .lean(),
+    getB2MediaDownloadAuthToken(),
+  ]);
 
   if (!referrer) {
     return NextResponse.json(
@@ -152,12 +165,13 @@ async function handleVerify(
     );
   }
 
+  const rawReferrerImage = referrer.image || referrer.imageSm || null;
   const payload = {
     name: referrer.name || "A fellow reader",
     userId: referrer.userId,
-    image: referrer.image || referrer.imageSm || null,
+    image: rawReferrerImage ? resolveDirectCdnUrlIfMediaProxy(rawReferrerImage) : null,
   };
-  setCachedReferrer(cleanCode, payload);
+  setCachedReferrer(cleanCode, { ...payload, image: rawReferrerImage });
 
   return NextResponse.json(
     {

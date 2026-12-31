@@ -5,6 +5,10 @@ import { Referral } from "@/models/Referral.model";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { logActivity } from "@/lib/activityLogger";
 import { getAuthenticatedUser } from "@/lib/userAuth";
+import {
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 
 async function getAuthenticatedUserEmail(req: NextRequest): Promise<string | null> {
   const authUser = await getAuthenticatedUser(req);
@@ -165,13 +169,16 @@ export async function POST(req: NextRequest) {
       },
     }).catch(() => {});
 
+    await getB2MediaDownloadAuthToken();
+    const rawReferrerImage = referrer.image || referrer.imageSm || null;
+
     return NextResponse.json({
       success: true,
       message: "Referral code applied successfully!",
       referrer: {
         name: referrer.name,
         userId: referrer.userId,
-        image: referrer.image || referrer.imageSm || null,
+        image: rawReferrerImage ? resolveDirectCdnUrlIfMediaProxy(rawReferrerImage) : null,
       },
     });
   } catch (error: any) {

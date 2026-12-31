@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import connectDB from "@/lib/connectMongo";
 import { Chapter } from "@/models/Chapter.model";
 import { Series } from "@/models/Series.model";
+import {
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 import mongoose from "mongoose";
 
 export async function GET(
@@ -39,7 +43,7 @@ export async function GET(
       standaloneFilter.type = type;
     }
 
-    // 2. Fetch Standalones and Series in parallel
+    // 2. Fetch Standalones and Series in parallel (warm B2 token for direct CDN URLs)
     const [standalones, seriesList] = await Promise.all([
       type === "series"
         ? Promise.resolve([])
@@ -52,16 +56,19 @@ export async function GET(
             .select("-joinedBy")
             .sort({ createdAt: -1 })
             .lean(),
+      getB2MediaDownloadAuthToken(),
     ]);
 
     // Tagging entity types for smooth UI identification
-    const formattedStandalones = standalones.map((item) => ({
+    const formattedStandalones = standalones.map((item: any) => ({
       ...item,
+      ...(item.cover ? { cover: resolveDirectCdnUrlIfMediaProxy(item.cover) } : {}),
       entityType: item.type === "audio" ? "standalone_audio" : "standalone_book",
     }));
 
-    const formattedSeries = seriesList.map((item) => ({
+    const formattedSeries = seriesList.map((item: any) => ({
       ...item,
+      ...(item.cover ? { cover: resolveDirectCdnUrlIfMediaProxy(item.cover) } : {}),
       entityType: "series_container",
       totalChapters: item.chapters?.length || 0,
     }));

@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import connectDB from "@/lib/connectMongo";
 import { Category } from "@/models/Category.model";
 import { Chapter } from "@/models/Chapter.model";
+import {
+  getB2MediaDownloadAuthToken,
+  resolveDirectCdnUrlIfMediaProxy,
+} from "@/lib/b2";
 import mongoose from "mongoose";
 
 export const dynamic = "force-dynamic";
@@ -12,21 +16,31 @@ export async function GET() {
     await connectDB();
 
     // Direct find use karein (Aggregation se zyada safe aur reliable)
-    const allCategories = await Category.find({}).sort({ order: 1, name: 1 }).lean();
+    const [allCategories] = await Promise.all([
+      Category.find({}).sort({ order: 1, name: 1 }).lean(),
+      getB2MediaDownloadAuthToken(),
+    ]);
 
     // JavaScript me clean tree structure banayein (Zero Aggregation crash risk)
+    const resolveCatImage = (cat: any) => ({
+      ...cat,
+      image: cat?.image ? resolveDirectCdnUrlIfMediaProxy(cat.image) : "",
+    });
+
     const mainCategories = allCategories.filter(
       (c: any) => !c.parentCategory
     );
 
     const categoriesTree = mainCategories.map((mainCat: any) => {
-      const subCategories = allCategories.filter(
-        (c: any) =>
-          c.parentCategory &&
-          c.parentCategory.toString() === mainCat._id.toString()
-      );
+      const subCategories = allCategories
+        .filter(
+          (c: any) =>
+            c.parentCategory &&
+            c.parentCategory.toString() === mainCat._id.toString()
+        )
+        .map(resolveCatImage);
       return {
-        ...mainCat,
+        ...resolveCatImage(mainCat),
         subCategories,
       };
     });
@@ -67,7 +81,7 @@ export async function POST(req: NextRequest) {
       image:
         image && image.trim() !== ""
           ? image.trim()
-          : "https://placeholder.co/300x300/222/FFF.png?text=Category",
+          : "",
       description: description ? description.trim() : "",
       order: order ? Number(order) : 0,
       parentCategory: null,
